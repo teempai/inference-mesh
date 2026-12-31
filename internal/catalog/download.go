@@ -466,20 +466,30 @@ func downloadHFSnapshot(ctx context.Context, art ResolvedArtifactPath, opts Down
 	if strings.Contains(art.Repo, "..") || strings.HasPrefix(art.Repo, "-") {
 		return fmt.Errorf("%w: unsafe HF repo identifier %q", ErrInvalidArtifact, art.Repo)
 	}
-	if err := os.MkdirAll(art.LocalPath, 0o755); err != nil {
+	parentDir := filepath.Dir(art.LocalPath)
+	if err := os.MkdirAll(parentDir, 0o755); err != nil {
 		return err
 	}
+	stageDir, err := os.MkdirTemp(parentDir, ".snapshot-stage-*")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if stageDir != "" {
+			_ = os.RemoveAll(stageDir)
+		}
+	}()
 	emit("pulling", 0, 0, "downloading snapshot "+art.Repo)
 
 	var cmd *exec.Cmd
 	if bin, err := exec.LookPath("hf"); err == nil {
-		cmd = exec.CommandContext(ctx, bin, "download", art.Repo, "--local-dir", art.LocalPath)
+		cmd = exec.CommandContext(ctx, bin, "download", art.Repo, "--local-dir", stageDir)
 	} else if bin, err := exec.LookPath("huggingface-cli"); err == nil {
-		cmd = exec.CommandContext(ctx, bin, "download", art.Repo, "--local-dir", art.LocalPath)
+		cmd = exec.CommandContext(ctx, bin, "download", art.Repo, "--local-dir", stageDir)
 	} else if py, err := exec.LookPath("python3"); err == nil {
 		cmd = exec.CommandContext(ctx, py, "-c",
 			"import sys; from huggingface_hub import snapshot_download; snapshot_download(repo_id=sys.argv[1], local_dir=sys.argv[2])",
-			art.Repo, art.LocalPath)
+			art.Repo, stageDir)
 	} else {
 		return fmt.Errorf("no HuggingFace downloader found (install `hf` / `huggingface-cli` or `pip install huggingface_hub`)")
 	}
@@ -488,11 +498,28 @@ func downloadHFSnapshot(ctx context.Context, art ResolvedArtifactPath, opts Down
 		return fmt.Errorf("snapshot download %s failed: %v (%s)", art.Repo, err, strings.TrimSpace(string(out)))
 	}
 	if opts.MaxBytes > 0 {
-		totalBytes := directorySizeBytes(art.LocalPath)
+		totalBytes := directorySizeBytes(stageDir)
 		if totalBytes > opts.MaxBytes {
-			_ = os.RemoveAll(art.LocalPath)
 			return fmt.Errorf("%w: snapshot %s (%d bytes) exceeds disk budget limit (%d bytes)", ErrDiskBudgetExceeded, art.Repo, totalBytes, opts.MaxBytes)
 		}
+	}
+	// Atomically replace any existing snapshot only after budget verification succeeds.
+	backupDir := ""
+	if _, statErr := os.Stat(art.LocalPath); statErr == nil {
+		backupDir = art.LocalPath + ".bak-" + filepath.Base(stageDir)
+		if rerr := os.Rename(art.LocalPath, backupDir); rerr != nil {
+			return fmt.Errorf("stage existing snapshot backup: %w", rerr)
+		}
+	}
+	if rerr := os.Rename(stageDir, art.LocalPath); rerr != nil {
+		if backupDir != "" {
+			_ = os.Rename(backupDir, art.LocalPath)
+		}
+		return fmt.Errorf("commit snapshot directory: %w", rerr)
+	}
+	stageDir = ""
+	if backupDir != "" {
+		_ = os.RemoveAll(backupDir)
 	}
 	emit("pulling", 1, 1, "downloaded snapshot "+art.Repo)
 	return nil

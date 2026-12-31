@@ -288,17 +288,18 @@ func CheckDiskBudget(n node.Node, diskGB float64) error {
 	if !h.AutoDownload {
 		return fmt.Errorf("%w: auto_download is disabled on node %q", ErrDiskBudgetExceeded, n.ID)
 	}
-	if diskGB <= 0 {
-		return nil
+	effectiveGB := diskGB
+	if effectiveGB < 0 {
+		effectiveGB = 0
 	}
-	if h.DiskFreeGB < diskGB+2.0 {
-		return fmt.Errorf("%w: node %q has %.1f GB free < required %.1f GB (+2 GB safety headroom)", ErrDiskBudgetExceeded, n.ID, h.DiskFreeGB, diskGB)
+	if h.DiskFreeGB < effectiveGB+2.0 {
+		return fmt.Errorf("%w: node %q has %.1f GB free < required %.1f GB (+2 GB safety headroom)", ErrDiskBudgetExceeded, n.ID, h.DiskFreeGB, effectiveGB)
 	}
-	if h.MaxDiskGB > 0 && diskGB > h.MaxDiskGB {
-		return fmt.Errorf("%w: model %.1f GB exceeds node %q max_disk_gb %.1f GB", ErrDiskBudgetExceeded, diskGB, n.ID, h.MaxDiskGB)
+	if effectiveGB > 0 && h.MaxDiskGB > 0 && effectiveGB > h.MaxDiskGB {
+		return fmt.Errorf("%w: model %.1f GB exceeds node %q max_disk_gb %.1f GB", ErrDiskBudgetExceeded, effectiveGB, n.ID, h.MaxDiskGB)
 	}
-	if h.DiskBudgetGB > 0 && diskGB > h.DiskBudgetGB {
-		return fmt.Errorf("%w: model %.1f GB exceeds node %q disk_budget_gb %.1f GB", ErrDiskBudgetExceeded, diskGB, n.ID, h.DiskBudgetGB)
+	if effectiveGB > 0 && h.DiskBudgetGB > 0 && effectiveGB > h.DiskBudgetGB {
+		return fmt.Errorf("%w: model %.1f GB exceeds node %q disk_budget_gb %.1f GB", ErrDiskBudgetExceeded, effectiveGB, n.ID, h.DiskBudgetGB)
 	}
 	return nil
 }

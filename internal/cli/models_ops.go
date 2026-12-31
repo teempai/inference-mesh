@@ -183,9 +183,6 @@ func cmdPull(ctx context.Context, args []string, streams IO) (int, any, *CLIErro
 		hasNode = true
 	}
 	if hasNode {
-		if _, perr := catalog.PersistModelArtifactPath(mgr, targetNode.ID, modelID, rt, catalog.DefaultModelsDir()); perr == nil {
-			_ = mgr.SaveState(stateP)
-		}
 		if berr := catalog.CheckDiskBudget(targetNode, art.DiskGB); berr != nil {
 			if errors.Is(berr, catalog.ErrDiskBudgetExceeded) {
 				return 0, nil, newErr(ExitPolicy, "DISK_BUDGET_EXCEEDED", "pull", berr.Error(),
@@ -226,8 +223,23 @@ func cmdPull(ctx context.Context, args []string, streams IO) (int, any, *CLIErro
 		ollamaURL = "http://127.0.0.1:11434"
 	}
 	var maxBytes int64
-	if hasNode && targetNode.Hardware.DiskBudgetGB > 0 {
-		maxBytes = int64(targetNode.Hardware.DiskBudgetGB * 1024 * 1024 * 1024)
+	if hasNode {
+		limitGB := 0.0
+		if targetNode.Hardware.DiskBudgetGB > 0 {
+			limitGB = targetNode.Hardware.DiskBudgetGB
+		}
+		if targetNode.Hardware.MaxDiskGB > 0 && (limitGB == 0 || targetNode.Hardware.MaxDiskGB < limitGB) {
+			limitGB = targetNode.Hardware.MaxDiskGB
+		}
+		if targetNode.Hardware.DiskFreeGB > 2.0 {
+			avail := targetNode.Hardware.DiskFreeGB - 2.0
+			if limitGB == 0 || avail < limitGB {
+				limitGB = avail
+			}
+		}
+		if limitGB > 0 {
+			maxBytes = int64(limitGB * 1024 * 1024 * 1024)
+		}
 	}
 	if err := catalog.DownloadArtifact(ctx, resolvedArt, catalog.DownloadOptions{
 		OllamaURL: ollamaURL,
@@ -329,12 +341,6 @@ func cmdLoad(ctx context.Context, args []string, streams IO) (int, any, *CLIErro
 		chosenRT = placement.Runtime
 	}
 	_, nativeRef, _ := catalog.ResolveArtifact(modelID, chosenRT)
-	for _, ln := range nodes {
-		_, _ = catalog.PersistModelArtifactPath(mgr, ln.ID, modelID, chosenRT, catalog.DefaultModelsDir())
-	}
-	if len(nodes) > 0 {
-		_ = mgr.SaveState(stateP)
-	}
 
 	cfg, _, _ := discovery.LoadClusterConfig(discovery.ClusterConfigPath(stateP))
 	clusterKey := strings.TrimSpace(streams.Getenv("MESH_CLUSTER_KEY"))
@@ -349,6 +355,12 @@ func cmdLoad(ctx context.Context, args []string, streams IO) (int, any, *CLIErro
 
 	execute := p.bools["execute"] && !p.bools["dry-run"]
 	if execute {
+		for _, targetID := range placement.Nodes {
+			_, _ = catalog.PersistModelArtifactPath(mgr, targetID, modelID, chosenRT, catalog.DefaultModelsDir())
+		}
+		if len(placement.Nodes) > 0 {
+			_ = mgr.SaveState(stateP)
+		}
 		if !pol.EffectiveAutomation().AutoLaunchEngines {
 			return 0, nil, newErr(ExitPolicy, "AUTO_LAUNCH_DISABLED", "load",
 				runrt.ErrAutoLaunchDisabled.Error(),

@@ -56,6 +56,7 @@ func autoEnrollLocalEngines(ctx context.Context, mgr *node.Manager, pol *policy.
 			existing.Hardware.LidClosed = tel.LidClosed
 			_, _ = mgr.Heartbeat(id, existing.Hardware, existing.Runtimes)
 			_ = mgr.SetLoadedModels(id, existing.LoadedModels)
+			_ = mgr.SetDownloadedModels(id, existing.DownloadedModels)
 			continue
 		}
 		hw := node.Hardware{

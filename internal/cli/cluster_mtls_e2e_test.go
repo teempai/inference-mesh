@@ -41,8 +41,13 @@ func TestClusterMTLSOutboundPairProbeAndShardWorkerLiveDaemon(t *testing.T) {
 	if err := mgr.SaveState(statePath); err != nil {
 		t.Fatal(err)
 	}
+	pol := policy.DefaultPolicy()
+	auto := pol.EffectiveAutomation()
+	auto.AutoLaunchEngines = true
+	auto.AutoReconfigureShards = true
+	pol.Automation = &auto
 	ctx, cancel := context.WithCancel(context.Background())
-	srv, err := startDaemon(ctx, addr, statePath, "", mgr, policy.DefaultPolicy(), router.DefaultPolicy(), false)
+	srv, err := startDaemon(ctx, addr, statePath, "", mgr, pol, router.DefaultPolicy(), false)
 	if err != nil {
 		cancel()
 		t.Fatalf("start mTLS daemon: %v", err)

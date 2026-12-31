@@ -209,7 +209,7 @@ func PlanWithOptions(m Model, nodes []Node, opts PlanOptions) Placement {
 
 	// 0. Honor explicit manual model overrides first.
 	if opts.Override != nil && hasModelOverride(*opts.Override) {
-		return planWithOverride(m, *opts.Override, byID, eligible, shardable, allowPP)
+		return planWithOverride(m, *opts.Override, byID, eligible, shardable, allowPP, opts)
 	}
 
 	if len(eligible) == 0 {
@@ -304,7 +304,7 @@ func hasModelOverride(ov policy.ModelOverride) bool {
 	return ov.Strategy != "" || len(ov.Nodes) > 0 || len(ov.Replicas) > 0 || ov.Runtime != "" || len(ov.LayerSplits) > 0
 }
 
-func planWithOverride(m Model, ov policy.ModelOverride, byID map[string]Node, eligible, shardable []Node, allowPP bool) Placement {
+func planWithOverride(m Model, ov policy.ModelOverride, byID map[string]Node, eligible, shardable []Node, allowPP bool, opts PlanOptions) Placement {
 	strat := strings.ToLower(strings.TrimSpace(ov.Strategy))
 	if strat == "disabled" {
 		return Placement{
@@ -479,8 +479,13 @@ func planWithOverride(m Model, ov policy.ModelOverride, byID map[string]Node, el
 		}
 		return Placement{ModelID: m.ID, Strategy: "none", LocalOnly: true, ManualOverride: true, Runtime: ov.Runtime, Reason: "manual pp override: insufficient aggregate memory or invalid layer_splits"}
 	default:
-		// Runtime/node-pinned automatic planning.
-		subOpts := PlanOptions{AllowPipelineParallel: &allowPP, AllowTransientSharding: true}
+		// Runtime/node-pinned automatic planning preserving per-node sharding
+		// and transient constraints.
+		subOpts := PlanOptions{
+			AllowPipelineParallel:  &allowPP,
+			AllowTransientSharding: opts.AllowTransientSharding,
+			NodeOverrides:          opts.NodeOverrides,
+		}
 		p := PlanWithOptions(m, eligible, subOpts)
 		p.ManualOverride = true
 		if ov.Runtime != "" {
@@ -624,18 +629,38 @@ func buildPlacementFromGroups(modelID string, groups []ReplicaGroup, runtime str
 }
 
 func planEP(m Model, nodes []Node, runtime string) (Placement, bool) {
-	aggMem := 0.0
+	if len(nodes) == 0 {
+		return Placement{}, false
+	}
+	// If peer link telemetry is present on these nodes, restrict EP placement
+	// to a connected wired/low-RTT component so MoE experts are never split
+	// across high-RTT WAN or Wi-Fi links.
+	epNodes := nodes
+	hasMeasuredLinks := false
 	for _, n := range nodes {
+		if len(n.Links) > 0 {
+			hasMeasuredLinks = true
+			break
+		}
+	}
+	if hasMeasuredLinks && len(nodes) >= 2 {
+		epNodes = selectWiredComponent(nodes)
+		if len(epNodes) < 2 {
+			return Placement{}, false
+		}
+	}
+	aggMem := 0.0
+	for _, n := range epNodes {
 		if n.MemoryGB > 0 {
 			aggMem += n.MemoryGB
 		}
 	}
-	if aggMem+1e-9 < m.RequiredMemoryGB || len(nodes) == 0 {
+	if aggMem+1e-9 < m.RequiredMemoryGB || len(epNodes) == 0 {
 		return Placement{}, false
 	}
-	ids := make([]string, 0, len(nodes))
+	ids := make([]string, 0, len(epNodes))
 	per := map[string]float64{}
-	for _, n := range nodes {
+	for _, n := range epNodes {
 		if n.MemoryGB <= 0 {
 			continue
 		}

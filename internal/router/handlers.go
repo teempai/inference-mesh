@@ -329,29 +329,70 @@ func (s *Server) handleInference(w http.ResponseWriter, r *http.Request, laneNam
 	if !streamReq && endpoint != "/v1/embeddings" && s.specdec != nil && len(candidates) > 0 {
 		targetNode := candidates[0]
 		if draftNode, draftModel, ok := selectDraftPair(p, snap, targetNode, model, r.Header.Get("X-Mesh-SpecDec")); ok {
-			maxTok := 16
-			if mt, ok := body["max_tokens"].(float64); ok && mt > 0 {
-				maxTok = int(mt)
-			}
-			sdOut, sdErr := s.specdec.Run(reqCtx, SpecDecRequest{
-				DraftNode:   draftNode,
-				TargetNode:  targetNode,
-				DraftModel:  draftModel,
-				TargetModel: model,
-				Prompt:      extractPromptText(body, endpoint),
-				MaxTokens:   maxTok,
-				Body:        body,
-			})
-			if sdErr == nil && sdOut.Used {
-				resp = buildSpecDecHTTPResponse(endpoint, model, sdOut)
-				servedNode = targetNode
-				gotResponse = true
-				specDecStatus = "active"
-				specDecAcceptance = sdOut.AcceptanceRate
-			} else if sdErr == nil && sdOut.Bypassed {
-				specDecStatus = "bypassed"
-			} else if sdErr != nil {
-				specDecStatus = "fallback"
+			draining := s.inFlight != nil && (s.inFlight.IsDraining(targetNode.ID) || s.inFlight.IsDraining(draftNode.ID))
+			if !draining && s.breaker.Allow(targetNode.ID) {
+				draftAllowed := draftNode.ID == targetNode.ID || s.breaker.Allow(draftNode.ID)
+				if !draftAllowed {
+					s.breaker.ReleaseProbe(targetNode.ID)
+				} else {
+					if s.inFlight != nil {
+						s.inFlight.Begin(lifecycleModel, targetNode.ID)
+						if draftNode.ID != targetNode.ID {
+							s.inFlight.Begin(draftModel, draftNode.ID)
+						}
+					}
+					maxTok := 16
+					if mt, ok := body["max_tokens"].(float64); ok && mt > 0 {
+						maxTok = int(mt)
+					}
+					sdOut, sdErr := s.specdec.Run(reqCtx, SpecDecRequest{
+						DraftNode:   draftNode,
+						TargetNode:  targetNode,
+						DraftModel:  draftModel,
+						TargetModel: model,
+						Prompt:      extractPromptText(body, endpoint),
+						MaxTokens:   maxTok,
+						Body:        body,
+					})
+					if s.inFlight != nil {
+						s.inFlight.End(lifecycleModel, targetNode.ID)
+						if draftNode.ID != targetNode.ID {
+							s.inFlight.End(draftModel, draftNode.ID)
+						}
+					}
+					if sdErr == nil && sdOut.Used {
+						s.breaker.RecordSuccess(targetNode.ID)
+						if draftNode.ID != targetNode.ID {
+							s.breaker.RecordSuccess(draftNode.ID)
+						}
+						s.markModelUsed(lifecycleModel)
+						s.markModelUsed(draftModel)
+						resp = buildSpecDecHTTPResponse(endpoint, model, sdOut)
+						servedNode = targetNode
+						gotResponse = true
+						specDecStatus = "active"
+						specDecAcceptance = sdOut.AcceptanceRate
+					} else if sdErr == nil && sdOut.Bypassed {
+						s.breaker.ReleaseProbe(targetNode.ID)
+						if draftNode.ID != targetNode.ID {
+							s.breaker.ReleaseProbe(draftNode.ID)
+						}
+						specDecStatus = "bypassed"
+					} else if sdErr != nil {
+						if reqCtx.Err() != nil {
+							s.breaker.ReleaseProbe(targetNode.ID)
+							if draftNode.ID != targetNode.ID {
+								s.breaker.ReleaseProbe(draftNode.ID)
+							}
+						} else {
+							s.breaker.RecordFailure(targetNode.ID)
+							if draftNode.ID != targetNode.ID {
+								s.breaker.RecordFailure(draftNode.ID)
+							}
+						}
+						specDecStatus = "fallback"
+					}
+				}
 			}
 		}
 	}
@@ -381,12 +422,12 @@ func (s *Server) handleInference(w http.ResponseWriter, r *http.Request, laneNam
 		if reqCtx.Err() != nil {
 			break
 		}
-		if !s.breaker.Allow(node.ID) {
-			reasons = append(reasons, node.ID+": circuit_open")
-			continue
-		}
 		if s.inFlight != nil && s.inFlight.IsDraining(node.ID) {
 			reasons = append(reasons, node.ID+": draining")
+			continue
+		}
+		if !s.breaker.Allow(node.ID) {
+			reasons = append(reasons, node.ID+": circuit_open")
 			continue
 		}
 		attempts++
@@ -401,6 +442,7 @@ func (s *Server) handleInference(w http.ResponseWriter, r *http.Request, laneNam
 				lastErr = uErr
 				endFailedAttempt()
 				if reqCtx.Err() != nil || lease.CancelReason() != "" {
+					s.breaker.ReleaseProbe(node.ID)
 					break
 				}
 				if shouldRetryBeforeFirstToken(false, 0, uErr) {
@@ -425,6 +467,11 @@ func (s *Server) handleInference(w http.ResponseWriter, r *http.Request, laneNam
 					if emittedAny || !retryBeforeFirstToken(emittedAny, sResp.StatusCode, firstErr) {
 						// Bytes already reached the client (or retry is
 						// unsafe): never retry or double-write mid-stream.
+						if reqCtx.Err() != nil || lease.CancelReason() != "" {
+							s.breaker.ReleaseProbe(node.ID)
+						} else {
+							s.breaker.RecordFailure(node.ID)
+						}
 						s.metrics.record(RequestRecord{
 							At: time.Now().UTC(), Lane: laneName, Capability: capability, Node: node.ID,
 							Status: sResp.StatusCode, QueueMs: queueMs,
@@ -435,6 +482,7 @@ func (s *Server) handleInference(w http.ResponseWriter, r *http.Request, laneNam
 					lastErr = fmt.Errorf("upstream node %s failed before first token: %w", node.ID, firstErr)
 					endFailedAttempt()
 					if reqCtx.Err() != nil || lease.CancelReason() != "" {
+						s.breaker.ReleaseProbe(node.ID)
 						break
 					}
 					s.breaker.RecordFailure(node.ID)
@@ -458,16 +506,27 @@ func (s *Server) handleInference(w http.ResponseWriter, r *http.Request, laneNam
 				return
 			}
 			// Non-SSE response (e.g. 4xx error or JSON fallback): read bounded body.
-			bdata, rerr := io.ReadAll(io.LimitReader(sResp.Body, 32<<20))
+			const maxNonSSEBytes = 32 << 20
+			bdata, rerr := io.ReadAll(io.LimitReader(sResp.Body, maxNonSSEBytes+1))
 			_ = sResp.Body.Close()
 			if rerr != nil {
 				lastErr = rerr
 				endFailedAttempt()
 				if reqCtx.Err() != nil || lease.CancelReason() != "" {
+					s.breaker.ReleaseProbe(node.ID)
 					break
 				}
 				s.breaker.RecordFailure(node.ID)
 				continue
+			}
+			if len(bdata) > maxNonSSEBytes {
+				lastErr = fmt.Errorf("upstream node %s returned response exceeding %d bytes", node.ID, maxNonSSEBytes)
+				endFailedAttempt()
+				s.breaker.RecordFailure(node.ID)
+				WriteError(w, http.StatusBadGateway, ErrorPayload{
+					Code: "upstream_response_too_large", Message: lastErr.Error(), Component: "router-upstream",
+				})
+				return
 			}
 			uResp := UpstreamResponse{StatusCode: sResp.StatusCode, Body: bdata, Header: sResp.Header}
 			if ferr := validatePreTokenBody(uResp, endpoint); ferr != nil {
@@ -491,6 +550,7 @@ func (s *Server) handleInference(w http.ResponseWriter, r *http.Request, laneNam
 			lastErr = uErr
 			endFailedAttempt()
 			if reqCtx.Err() != nil || lease.CancelReason() != "" {
+				s.breaker.ReleaseProbe(node.ID)
 				break
 			}
 			if retryBeforeFirstToken(false, 0, uErr) {

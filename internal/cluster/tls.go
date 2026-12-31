@@ -530,6 +530,9 @@ func (c *ClusterTLS) SignPeerCSR(csrPEM []byte, peerNodeID string, extraIPs []ne
 	if err := csr.CheckSignature(); err != nil {
 		return nil, fmt.Errorf("invalid CSR signature: %w", err)
 	}
+	if cn := strings.TrimSpace(csr.Subject.CommonName); cn != "" && peerNodeID != "" && cn != peerNodeID {
+		return nil, fmt.Errorf("CSR CommonName %q does not match peer node ID %q", cn, peerNodeID)
+	}
 	ips := []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("::1")}
 	seen := map[string]bool{"127.0.0.1": true, "::1": true}
 	for _, ip := range append(append([]net.IP(nil), csr.IPAddresses...), extraIPs...) {

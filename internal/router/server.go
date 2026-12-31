@@ -21,7 +21,7 @@ import (
 )
 
 // Version is the inference-mesh router build version.
-const Version = "0.3.0"
+const Version = "0.5.1"
 
 // AdminController is optionally implemented by the daemon to mutate fleet
 // membership/trust state through admin endpoints.

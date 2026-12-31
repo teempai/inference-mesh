@@ -19,27 +19,33 @@ try {
     $BinPath = Join-Path $TmpDir "mesh.exe"
     $SumPath = Join-Path $TmpDir "SHA256SUMS.txt"
     Write-Host "Installing inference-mesh ($Asset) into $InstallDir..."
+    $Downloaded = $false
     try {
         Invoke-WebRequest -Uri "$BaseUrl/$Asset" -OutFile $BinPath -UseBasicParsing
         Invoke-WebRequest -Uri "$BaseUrl/SHA256SUMS.txt" -OutFile $SumPath -UseBasicParsing
-        $ExpectedLine = Get-Content $SumPath | Where-Object { $_ -match "\s+$Asset$" } | Select-Object -First 1
-        if ($ExpectedLine) {
-            $Expected = ($ExpectedLine -split "\s+")[0].ToLower()
-            $Actual = (Get-FileHash -Algorithm SHA256 -Path $BinPath).Hash.ToLower()
-            if ($Actual -ne $Expected) {
-                throw "SHA-256 verification failed: expected $Expected, got $Actual"
-            }
+        $Downloaded = $true
+    } catch {
+        $Downloaded = $false
+    }
+
+    if ($Downloaded) {
+        $Matches = @(Get-Content $SumPath | Where-Object { $_ -match "^[0-9a-fA-F]{64}\s+$([regex]::Escape($Asset))$" })
+        if ($Matches.Count -ne 1) {
+            throw "SHA-256 verification failed: expected exactly 1 checksum entry for $Asset in SHA256SUMS.txt, found $($Matches.Count)"
+        }
+        $Expected = ($Matches[0] -split "\s+")[0].ToLower()
+        $Actual = (Get-FileHash -Algorithm SHA256 -Path $BinPath).Hash.ToLower()
+        if ([string]::IsNullOrWhiteSpace($Actual) -or $Actual -ne $Expected) {
+            throw "SHA-256 verification failed: expected $Expected, got $Actual"
         }
         Copy-Item -Force $BinPath (Join-Path $InstallDir "mesh.exe")
         Write-Host "Installed $(Join-Path $InstallDir 'mesh.exe') (verified SHA-256)."
-    } catch {
-        if (Get-Command go -ErrorAction SilentlyContinue) {
-            Write-Host "Prebuilt release not available yet; falling back to go install..."
-            $env:GOBIN = $InstallDir
-            & go install "github.com/$Repo/cmd/mesh@latest"
-        } else {
-            throw
-        }
+    } elseif (Get-Command go -ErrorAction SilentlyContinue) {
+        Write-Host "Prebuilt release not available yet; falling back to go install ($Version)..."
+        $env:GOBIN = $InstallDir
+        & go install "github.com/$Repo/cmd/mesh@$Version"
+    } else {
+        throw "Could not download release binary and Go is not installed."
     }
     Write-Host "Run '$(Join-Path $InstallDir 'mesh.exe') up' to start your local AI cluster."
 } finally {

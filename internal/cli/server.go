@@ -270,6 +270,7 @@ type dynamicProvider struct {
 	cluster    *cluster.Cluster
 	routerSrv  *router.Server
 	progress   *catalog.PullProgressTracker
+	sup        *runtime.Supervisor
 }
 
 func newDynamicProvider(mgr *node.Manager, pol *policy.Policy, mock bool) *dynamicProvider {
@@ -397,11 +398,31 @@ func (p *dynamicProvider) Snapshot() router.FleetSnapshot {
 		for c := range nodeCapSet[n.ID] {
 			caps = append(caps, c)
 		}
+		healthy := state == string(node.StateApproved)
+		modelsForNode := append([]string(nil), nodeModels[n.ID]...)
+		if strings.HasPrefix(n.ID, "local-sidecar-") && p.sup != nil && len(n.LoadedModels) > 0 {
+			running := map[string]bool{}
+			for _, mp := range p.sup.Status().Processes {
+				if mp.State == "running" {
+					running[strings.ToLower(mp.ModelID)] = true
+				}
+			}
+			live := make([]string, 0, len(n.LoadedModels))
+			for _, m := range n.LoadedModels {
+				if running[strings.ToLower(m)] {
+					live = append(live, m)
+				}
+			}
+			if len(live) == 0 {
+				healthy = false
+			}
+			modelsForNode = live
+		}
 		out.Nodes = append(out.Nodes, router.NodeView{
 			ID: n.ID, URL: nodeURL(n), State: state, Quarantined: quarantined,
 			Tags: append([]string(nil), n.Tags...), Roles: roles,
-			Capabilities: caps, Models: append([]string(nil), nodeModels[n.ID]...),
-			Healthy:  state == string(node.StateApproved),
+			Capabilities: caps, Models: modelsForNode,
+			Healthy:  healthy,
 			MemoryGB: n.UsableMemoryGB(), BandwidthGBs: n.Hardware.MemoryBandwidthGBs,
 			Runtime: firstRuntime(n.Runtimes),
 		})
@@ -850,6 +871,7 @@ func startDaemonWithOptions(ctx context.Context, listen, statePath, polPath stri
 	}
 	progress := catalog.NewPullProgressTracker()
 	provider.progress = progress
+	provider.sup = sup
 	var coldLoader router.ColdStartLoader
 	if !mock {
 		coldLoader = &daemonColdStartLoader{
@@ -887,25 +909,27 @@ func startDaemonWithOptions(ctx context.Context, listen, statePath, polPath stri
 	_ = provider.Snapshot()
 	dash := ui.NewDashboard(provider)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Host != "" {
-			reqHost := r.Host
-			if h, _, err := net.SplitHostPort(reqHost); err == nil {
-				reqHost = h
-			}
-			if !policy.IsLocalHost(reqHost) {
-				allowedCustom := false
-				if pol != nil {
-					for _, a := range pol.AllowLocalHostnames {
-						if strings.EqualFold(a, reqHost) {
-							allowedCustom = true
-							break
-						}
+		if strings.TrimSpace(r.Host) == "" {
+			http.Error(w, "missing host header", http.StatusBadRequest)
+			return
+		}
+		reqHost := r.Host
+		if h, _, err := net.SplitHostPort(reqHost); err == nil {
+			reqHost = h
+		}
+		if !policy.IsLocalHost(reqHost) {
+			allowedCustom := false
+			if pol != nil {
+				for _, a := range pol.AllowLocalHostnames {
+					if strings.EqualFold(a, reqHost) {
+						allowedCustom = true
+						break
 					}
 				}
-				if !allowedCustom {
-					http.Error(w, "invalid non-local host header", http.StatusForbidden)
-					return
-				}
+			}
+			if !allowedCustom {
+				http.Error(w, "invalid non-local host header", http.StatusForbidden)
+				return
 			}
 		}
 		if strings.HasPrefix(r.URL.Path, "/cluster/") && r.URL.Path != "/cluster/pair-join" && tlsEnabled && (r.TLS == nil || len(r.TLS.VerifiedChains) == 0) {
@@ -997,6 +1021,20 @@ func startDaemonWithOptions(ctx context.Context, listen, statePath, polPath stri
 			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10)).Decode(&req); err != nil {
 				http.Error(w, "bad pair-join request", http.StatusBadRequest)
 				return
+			}
+			// Prevent silently hijacking/overwriting an already-enrolled peer ID
+			// (or this node's own ID) with a different endpoint.
+			reqPeerID := strings.TrimSpace(req.Member.ID)
+			reqPeerEP := strings.TrimSpace(req.Member.Endpoint)
+			if reqPeerID == "" || reqPeerID == nodeID {
+				http.Error(w, "peer rejected: invalid or conflicting node id", http.StatusConflict)
+				return
+			}
+			for _, existing := range cl.Status().Peers {
+				if existing.ID == reqPeerID && existing.Endpoint != "" && reqPeerEP != "" && !strings.EqualFold(strings.TrimRight(existing.Endpoint, "/"), strings.TrimRight(reqPeerEP, "/")) {
+					http.Error(w, "peer rejected: node id already enrolled with a different endpoint", http.StatusConflict)
+					return
+				}
 			}
 			// Validate and sign any CSR BEFORE mutating cluster membership,
 			// rpc-proxy peer allowlist, or persisted cluster.json.
@@ -1135,7 +1173,7 @@ func startDaemonWithOptions(ctx context.Context, listen, statePath, polPath stri
 		selfMember := cluster.Member{
 			ID:         nodeID,
 			Endpoint:   advertiseEndpoint,
-			GatewayURL: "http://" + addr + "/v1",
+			GatewayURL: scheme + "://" + addr + "/v1",
 			Eligible:   ccfg.Eligible,
 		}
 		initialPeers := append([]cluster.Member(nil), ccfg.InitialPeers...)

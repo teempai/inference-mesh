@@ -179,6 +179,17 @@ func (s *Scheduler) Acquire(ctx context.Context, priority int, lane, supersedeKe
 
 	select {
 	case <-w.ch:
+		if reason := lease.CancelReason(); reason != "" {
+			lease.Release()
+			cancel()
+			if reason == "superseded" {
+				return nil, ErrSuperseded
+			}
+			if reason == "preempted" {
+				return nil, ErrPreempted
+			}
+			return nil, context.Canceled
+		}
 		if err := ctx.Err(); err != nil {
 			lease.Release()
 			cancel()
@@ -308,6 +319,15 @@ func (s *Scheduler) preemptForP0Locked() bool {
 		}
 	}
 	if victim == nil {
+		for _, l := range s.active {
+			if l.priority == 1 {
+				if victim == nil || l.id < victim.id {
+					victim = l
+				}
+			}
+		}
+	}
+	if victim == nil {
 		return false
 	}
 	victim.cancelWithReason("preempted")
@@ -317,7 +337,7 @@ func (s *Scheduler) preemptForP0Locked() bool {
 
 func (s *Scheduler) canPreemptForP0Locked() bool {
 	for _, l := range s.active {
-		if l.priority >= 2 {
+		if l.priority >= 1 {
 			return true
 		}
 	}

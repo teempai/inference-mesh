@@ -64,6 +64,17 @@ func (c *CircuitBreaker) Allow(nodeID string) bool {
 	return true
 }
 
+// ReleaseProbe returns a half-open probe slot when an allowed request is
+// canceled or skipped before observing an upstream outcome, preventing a
+// single canceled probe from permanently wedging the circuit in half_open.
+func (c *CircuitBreaker) ReleaseProbe(nodeID string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.state[nodeID] == CircuitHalfOpen && c.halfOpenUsed[nodeID] > 0 {
+		c.halfOpenUsed[nodeID]--
+	}
+}
+
 // RecordSuccess closes the circuit after a successful probe.
 func (c *CircuitBreaker) RecordSuccess(nodeID string) {
 	c.mu.Lock()

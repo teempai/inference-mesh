@@ -268,7 +268,7 @@ func (l *daemonColdStartLoader) ensureModelLoaded(ctx context.Context, modelID s
 			modelArg = art.LocalPath
 		}
 
-		port := coldStartPort(n.ID)
+		port := coldStartPort(n.ID, modelID)
 		host := "127.0.0.1"
 		spec := runtime.LaunchSpec{
 			ModelID: modelID, ModelPath: modelArg, Runtime: rt, Strategy: "single",
@@ -410,9 +410,9 @@ func chooseColdStartRuntime(modelRTs, nodeRTs, allowed []string) string {
 	return ""
 }
 
-func coldStartPort(nodeID string) int {
+func coldStartPort(nodeID, modelID string) int {
 	var h uint32 = 2166136261
-	for _, r := range nodeID {
+	for _, r := range nodeID + "\x00" + modelID {
 		h ^= uint32(r)
 		h *= 16777619
 	}
@@ -433,8 +433,8 @@ func probeLocalEngineReady(ctx context.Context, addr string) bool {
 		if err != nil {
 			continue
 		}
-		ok := resp.StatusCode >= 200 && resp.StatusCode < 500
-		if path == "/v1/models" && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		ok := resp.StatusCode >= 200 && resp.StatusCode < 300
+		if ok && path == "/v1/models" {
 			var body struct {
 				Data []map[string]any `json:"data"`
 			}
@@ -466,48 +466,89 @@ func (l *daemonColdStartLoader) ensureSidecarLoaded(ctx context.Context, kind, r
 			Remediation: []string{"mesh auto --apply --json", "mesh status --json"},
 		}
 	}
-	if n.State == node.StateQuarantined && strings.EqualFold(strings.TrimSpace(n.QuarantineReason), "revoked") {
+	if n.State != node.StateApproved {
 		return router.ColdStartLoadResult{ModelID: requestedModel}, &router.ColdStartError{
-			Code: "local_node_revoked", Message: fmt.Sprintf("local node %q is revoked", n.ID),
+			Code: "local_node_not_approved", Message: fmt.Sprintf("local node %q is not approved (state=%s)", n.ID, n.State),
 			Status: http.StatusServiceUnavailable, Err: router.ErrColdStartFailed,
 			Remediation: []string{"mesh approve " + n.ID + " --tags local,approved", "mesh status --json"},
 		}
 	}
+	if pol.Overrides != nil {
+		if no, ok := pol.Overrides.Nodes[n.ID]; ok && no.Disabled {
+			return router.ColdStartLoadResult{ModelID: requestedModel}, &router.ColdStartError{
+				Code: "local_node_disabled", Message: fmt.Sprintf("local node %q is disabled by policy override", n.ID),
+				Status: http.StatusServiceUnavailable, Err: router.ErrColdStartFailed,
+				Remediation: []string{"mesh override list --json"},
+			}
+		}
+	}
 
-	// Respect operator revocation on the dedicated local sidecar node record.
+	// Never auto-approve or launch onto an existing quarantined/non-approved
+	// sidecar node record (regardless of quarantine reason).
 	sidecarNodeID := "local-sidecar-" + kind
-	if existing, ok := l.Manager.Get(sidecarNodeID); ok && existing.State == node.StateQuarantined && strings.EqualFold(strings.TrimSpace(existing.QuarantineReason), "revoked") {
+	if existing, ok := l.Manager.Get(sidecarNodeID); ok && existing.State != node.StateApproved {
 		return router.ColdStartLoadResult{ModelID: requestedModel}, &router.ColdStartError{
-			Code: "local_node_revoked", Message: fmt.Sprintf("sidecar node %q is revoked", sidecarNodeID),
+			Code: "local_node_quarantined", Message: fmt.Sprintf("sidecar node %q is not approved (state=%s)", sidecarNodeID, existing.State),
 			Status: http.StatusServiceUnavailable, Err: router.ErrColdStartFailed,
 			Remediation: []string{"mesh approve " + sidecarNodeID + " --tags local,approved," + kind},
 		}
 	}
 
 	// Resolve sidecar model, runtime, port, and pinning policy from PlanSidecars
-	// (honoring manual overrides and pin_image / pin_sidecars defaults).
+	// across the fleet, and require that the placement targets this local node
+	// (respecting manual node overrides and disabled-model overrides).
 	var chosenSpec catalog.SidecarSpec
 	var chosenRT string
 	var chosenPort int
 	var pinned bool
 	if requestedModel != "" {
-		if sp, ok := catalog.LookupSidecar(requestedModel); ok {
-			chosenSpec = sp
+		if ov, ok := pol.ModelOverrideFor(requestedModel); ok && strings.EqualFold(strings.TrimSpace(ov.Strategy), "disabled") {
+			return router.ColdStartLoadResult{ModelID: requestedModel}, &router.ColdStartError{
+				Code: "model_disabled", Message: fmt.Sprintf("sidecar model %q is disabled by policy override", requestedModel),
+				Status: http.StatusForbidden, Err: router.ErrColdStartDisabled,
+				Remediation: []string{"mesh override list --json"},
+			}
+		}
+		if ov, ok := pol.ModelOverrideFor(requestedModel); ok && len(ov.Nodes) > 0 && ov.Nodes[0] != n.ID {
+			return router.ColdStartLoadResult{ModelID: requestedModel}, &router.ColdStartError{
+				Code: "sidecar_pinned_other_node", Message: fmt.Sprintf("sidecar model %q is pinned to node %q, not local node %q", requestedModel, ov.Nodes[0], n.ID),
+				Status: http.StatusServiceUnavailable, Err: router.ErrColdStartFailed,
+				Remediation: []string{"mesh sidecars plan --json", "mesh override list --json"},
+			}
 		}
 	}
-	plan := catalog.PlanSidecars([]node.Node{n}, scCfg, pol.Overrides)
+	plan := catalog.PlanSidecars(l.Manager.List(), scCfg, pol.Overrides)
 	for _, pl := range plan.Placements {
 		if pl.Kind != kind {
 			continue
 		}
-		if chosenSpec.ID == "" || strings.EqualFold(pl.ModelID, chosenSpec.ID) {
+		if pl.NodeID != n.ID {
+			continue
+		}
+		if requestedModel == "" || strings.EqualFold(pl.ModelID, requestedModel) {
 			if sp, ok := catalog.LookupSidecar(pl.ModelID); ok {
 				chosenSpec = sp
+				chosenRT = pl.Runtime
+				chosenPort = pl.DefaultPort
+				pinned = pl.Pinned
+				break
 			}
-			chosenRT = pl.Runtime
-			chosenPort = pl.DefaultPort
-			pinned = pl.Pinned
-			break
+		}
+	}
+	if chosenSpec.ID == "" && requestedModel != "" {
+		// Allow explicitly requested built-in sidecar if it fits this local node
+		// and isn't pinned elsewhere or disabled.
+		if sp, ok := catalog.LookupSidecar(requestedModel); ok && sp.Kind == kind {
+			if !sp.RequiresGPU || n.Hardware.VRAMTotalGB > 0 || n.Hardware.UnifiedMemory {
+				chosenSpec = sp
+				chosenRT = sp.PreferredEngine
+				chosenPort = sp.DefaultPort
+				if kind == catalog.SidecarImage {
+					pinned = scCfg.PinImageEnabled()
+				} else {
+					pinned = scCfg.PinSidecarsEnabled()
+				}
+			}
 		}
 	}
 	if chosenSpec.ID == "" {
@@ -631,17 +672,17 @@ func (l *daemonColdStartLoader) registerLocalSidecarNode(sidecarNodeID, kind, mo
 	}
 	update := func() error {
 		if cur, ok := l.Manager.Get(sidecarNodeID); ok {
-			if cur.State == node.StateQuarantined && strings.EqualFold(strings.TrimSpace(cur.QuarantineReason), "revoked") {
+			if cur.State != node.StateApproved {
 				return nil
 			}
 			cur.Address = addr
 			cur.Runtimes = mergeUniqueStrings(cur.Runtimes, []string{rt})
 			cur.LoadedModels = mergeUniqueStrings(cur.LoadedModels, []string{modelID})
 			_, _ = l.Manager.Enroll(cur)
-			if cur.State != node.StateApproved {
-				_, _ = l.Manager.Approve(sidecarNodeID, []string{"local", "approved", kind})
-			}
 			_ = l.Manager.SetLoadedModels(sidecarNodeID, cur.LoadedModels)
+			return nil
+		}
+		if l.Policy != nil && !l.Policy.EffectiveSafety().AutoApproveLocalSelf {
 			return nil
 		}
 		_, err := l.Manager.Enroll(node.Node{

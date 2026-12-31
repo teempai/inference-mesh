@@ -91,9 +91,15 @@ func HandleShardWorker(ctx context.Context, nodeID string, sup *Supervisor, pol 
 	action := strings.ToLower(strings.TrimSpace(req.Action))
 	switch action {
 	case "status":
+		rt := strings.ToLower(strings.TrimSpace(req.Runtime))
+		if strings.TrimSpace(req.ModelID) == "" || !policy.IsShardWorkerRuntime(rt) {
+			resp.Error = "status requires a valid shard worker runtime and model_id"
+			return resp
+		}
+		key := shardWorkerKey(req.ModelID, rt)
 		st := sup.Status()
 		for _, p := range st.Processes {
-			if p.ModelID == shardWorkerKey(req.ModelID, req.Runtime) || p.ModelID == req.ModelID {
+			if p.ModelID == key {
 				resp.Accepted = true
 				resp.Address = p.Address
 				resp.PID = p.PID
@@ -104,9 +110,24 @@ func HandleShardWorker(ctx context.Context, nodeID string, sup *Supervisor, pol 
 		return resp
 
 	case "stop":
-		key := shardWorkerKey(req.ModelID, req.Runtime)
+		rt := strings.ToLower(strings.TrimSpace(req.Runtime))
+		if strings.TrimSpace(req.ModelID) == "" || !policy.IsShardWorkerRuntime(rt) {
+			resp.Error = "stop requires a valid shard worker runtime and model_id"
+			return resp
+		}
+		if pol != nil {
+			auto := pol.EffectiveAutomation()
+			if !auto.AutoLaunchEngines {
+				resp.Error = ErrAutoLaunchDisabled.Error()
+				return resp
+			}
+			if !auto.AutoReconfigureShards {
+				resp.Error = "auto_reconfigure_shards is disabled on this peer"
+				return resp
+			}
+		}
+		key := shardWorkerKey(req.ModelID, rt)
 		_ = sup.StopModel(ctx, key)
-		_ = sup.StopModel(ctx, req.ModelID)
 		resp.Accepted = true
 		return resp
 
@@ -454,7 +475,16 @@ func (sc *ShardCoordinator) Execute(ctx context.Context, plan ShardLaunchPlan, l
 					ClusterKey:      sc.ClusterKey,
 					TLSClientConfig: sc.TLSClientConfig,
 				}
-				tun, terr := StartLocalRPCTunnel(ctx, dialer, pw.Request.Port)
+				targetPort := pw.Request.Port
+				if _, pStr, perr := net.SplitHostPort(pw.HostPort); perr == nil {
+					if parsed, convErr := strconv.Atoi(pStr); convErr == nil && parsed >= 1024 && parsed <= 65535 {
+						targetPort = parsed
+					}
+				}
+				if targetPort < 1024 || targetPort > 65535 {
+					targetPort = defaultPortForRuntime(pw.Request.Runtime)
+				}
+				tun, terr := StartLocalRPCTunnel(ctx, dialer, targetPort)
 				if terr != nil {
 					pw.Error = terr.Error()
 					rollback()

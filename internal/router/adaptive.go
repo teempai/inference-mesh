@@ -242,28 +242,28 @@ func evaluateLocalCascade(p *Policy, laneName string, lane LanePolicy, capabilit
 	if lane.Priority == 0 || strings.EqualFold(laneName, "realtime") {
 		return capability, cascade.Decision{UseCascade: false, Capability: capability, Reason: "pinned_deterministic_lane", LocalOnly: true}
 	}
-	if !p.EffectiveAutomation().CascadeAuto && mode != "force" {
+	if !p.EffectiveAutomation().CascadeAuto {
 		return capability, cascade.Decision{UseCascade: false, Capability: capability, Reason: "disabled_by_policy", LocalOnly: true}
 	}
 	targetCap := capPolicy.CascadeEscalationCapability
 	if ov, has := p.ModelOverrideFor(model); has {
-		if ov.DisableCascade && mode != "force" {
+		if ov.DisableCascade {
 			return capability, cascade.Decision{UseCascade: false, Capability: capability, Reason: "disabled_by_override", LocalOnly: true}
 		}
 		if ov.CascadeTarget != "" {
 			targetCap = ov.CascadeTarget
 		}
 	}
-	if (!capPolicy.CascadeEnabled && mode != "force") || targetCap == "" || targetCap == capability {
+	if !capPolicy.CascadeEnabled || targetCap == "" || targetCap == capability {
 		return capability, cascade.Decision{UseCascade: false, Capability: capability, Reason: "cascade_not_configured", LocalOnly: true}
 	}
-	if explicitRawModel && mode != "force" {
+	if explicitRawModel {
 		return capability, cascade.Decision{UseCascade: false, Capability: capability, Reason: "explicit_model_pinned", LocalOnly: true}
 	}
 	if _, ok := p.Capabilities[targetCap]; !ok {
 		return capability, cascade.Decision{UseCascade: false, Capability: capability, Reason: "escalation_capability_undefined", LocalOnly: true}
 	}
-	if !containsString(lane.AllowedCapabilities, targetCap) && mode != "force" {
+	if !containsString(lane.AllowedCapabilities, targetCap) {
 		return capability, cascade.Decision{UseCascade: false, Capability: capability, Reason: "escalation_not_allowed_on_lane", LocalOnly: true}
 	}
 

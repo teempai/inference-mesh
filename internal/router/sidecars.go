@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"sort"
@@ -129,7 +131,24 @@ func (s *Server) handleSidecar(w http.ResponseWriter, r *http.Request, laneName,
 	}
 
 	reqModel := ""
-	if kind != "stt" && len(raw) > 0 {
+	if kind == "stt" && len(raw) > 0 && strings.HasPrefix(strings.ToLower(ct), "multipart/form-data") {
+		if _, params, perr := mime.ParseMediaType(ct); perr == nil && params["boundary"] != "" {
+			mr := multipart.NewReader(bytes.NewReader(raw), params["boundary"])
+			for i := 0; i < 32; i++ {
+				part, nerr := mr.NextPart()
+				if nerr != nil {
+					break
+				}
+				if part.FormName() == "model" {
+					mb, _ := io.ReadAll(io.LimitReader(part, 256))
+					reqModel = strings.TrimSpace(string(mb))
+					_ = part.Close()
+					break
+				}
+				_ = part.Close()
+			}
+		}
+	} else if kind != "stt" && len(raw) > 0 {
 		var body map[string]any
 		if err := json.Unmarshal(raw, &body); err != nil {
 			WriteError(w, http.StatusBadRequest, ErrorPayload{
@@ -347,10 +366,18 @@ func selectSidecarCandidates(nodes []NodeView, kind, reqModel string, pol *Polic
 			}
 		}
 		if reqModel != "" {
-			for _, m := range n.Models {
-				if strings.EqualFold(m, reqModel) {
-					sc += 60
+			if len(n.Models) > 0 {
+				matched := false
+				for _, m := range n.Models {
+					if strings.EqualFold(m, reqModel) {
+						matched = true
+						break
+					}
 				}
+				if !matched {
+					continue
+				}
+				sc += 60
 			}
 		}
 		if sc > 0 {

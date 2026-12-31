@@ -268,7 +268,11 @@ func ProbeLocal() Snapshot {
 	now := time.Now().UTC()
 	cpu := probeCPUModel()
 	ramTotal, ramFree := readMemory()
-	diskTotal, diskFree := diskUsage(".")
+	diskTarget := "."
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		diskTarget = home
+	}
+	diskTotal, diskFree := diskUsage(diskTarget)
 	power := probePower()
 	bw := MeasureMemoryBandwidth(8)
 	snap := Snapshot{

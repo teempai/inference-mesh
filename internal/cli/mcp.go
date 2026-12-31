@@ -682,7 +682,7 @@ func rebuildArgs(cmd string, p *parsed) []string {
 		return nil
 	}
 	out := append([]string{}, p.positional...)
-	for _, b := range []string{"runnable", "all", "capabilities", "moe", "dry-run", "unified", "auto-download"} {
+	for _, b := range []string{"runnable", "all", "capabilities", "moe", "dry-run", "unified", "auto-download", "apply", "launch"} {
 		if p.bools[b] {
 			out = append(out, "--"+b)
 		}

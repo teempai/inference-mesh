@@ -48,7 +48,7 @@ func BuiltinSidecars() []SidecarSpec {
 			ID: "orpheus-3b-tts", Kind: SidecarTTS, Endpoint: "/v1/audio/speech",
 			RequiredMemGB: 2.6, DiskGB: 2.2, RequiresGPU: true,
 			PreferredEngine: "speaches", Runtimes: []string{"speaches", "mlx-audio", "llama-server"},
-			DefaultPort: 8001, QualityRank: 90,
+			DefaultPort: 8881, QualityRank: 90,
 			Description: "Expressive 3B local text-to-speech for GPU or unified-memory nodes.",
 		},
 		{
@@ -143,6 +143,9 @@ func PlanSidecars(nodes []node.Node, cfg policy.SidecarsConfig, overrides *polic
 		if n.State != node.StateApproved {
 			continue
 		}
+		if strings.EqualFold(strings.TrimSpace(n.Role), "sidecar") || strings.HasPrefix(n.ID, "local-sidecar-") {
+			continue
+		}
 		if overrides != nil {
 			if no, ok := overrides.Nodes[n.ID]; ok && no.Disabled {
 				continue
@@ -199,7 +202,8 @@ func PlanSidecars(nodes []node.Node, cfg policy.SidecarsConfig, overrides *polic
 			return cands[i].QualityRank > cands[j].QualityRank
 		})
 
-		// Check explicit manual model override first.
+		// Check explicit manual model override first (honoring disabled overrides
+		// and validating GPU/memory feasibility).
 		if overrides != nil {
 			for _, spec := range cands {
 				mo, ok := overrides.Models[spec.ID]
@@ -209,6 +213,13 @@ func PlanSidecars(nodes []node.Node, cfg policy.SidecarsConfig, overrides *polic
 				if len(mo.Nodes) > 0 {
 					for _, n := range eligible {
 						if n.ID == mo.Nodes[0] {
+							if spec.RequiresGPU && !hasGPUOrUnified(n) {
+								continue
+							}
+							freeMem := usableFreeMemForSidecar(n, spec) - reservedMem[n.ID]
+							if freeMem < spec.RequiredMemGB {
+								continue
+							}
 							rt := spec.PreferredEngine
 							if mo.Runtime != "" {
 								rt = mo.Runtime
@@ -233,6 +244,11 @@ func PlanSidecars(nodes []node.Node, cfg policy.SidecarsConfig, overrides *polic
 		}
 
 		for _, spec := range cands {
+			if overrides != nil {
+				if mo, ok := overrides.Models[spec.ID]; ok && strings.EqualFold(strings.TrimSpace(mo.Strategy), "disabled") {
+					continue
+				}
+			}
 			bestIdx := -1
 			bestScore := -1e9
 			for i, n := range eligible {

@@ -388,9 +388,11 @@ func BuildLaunchCommand(spec LaunchSpec) (string, []string, map[string]string, e
 		return "ollama", []string{"serve"}, extraEnv, nil
 
 	case "kokoro-fastapi":
+		extraEnv["KOKORO_MODEL"] = modelArg
 		return "kokoro-fastapi", []string{"--host", host, "--port", portStr}, extraEnv, nil
 
 	case "speaches":
+		extraEnv["SPEACHES_DEFAULT_MODEL"] = modelArg
 		return "speaches", []string{"--host", host, "--port", portStr}, extraEnv, nil
 
 	case "whisper-server":
@@ -866,12 +868,8 @@ func (s *Supervisor) EnsureModel(ctx context.Context, spec LaunchSpec) (ManagedP
 	if exists && existing.signature == sig {
 		existing.LastUsed = time.Now().UTC()
 		existing.Spec = spec
-		if spec.Pinned {
-			existing.Pinned = true
-		}
-		if strings.TrimSpace(spec.Priority) != "" {
-			existing.Priority = spec.Priority
-		}
+		existing.Pinned = spec.Pinned
+		existing.Priority = spec.Priority
 		cp := *existing
 		s.mu.Unlock()
 		return cp, false, nil
@@ -881,10 +879,6 @@ func (s *Supervisor) EnsureModel(ctx context.Context, spec LaunchSpec) (ManagedP
 		return ManagedProcess{}, false, ErrAutoReconfigureDisabled
 	}
 	if !exists {
-		if len(s.procs) >= s.cfg.MaxProcesses {
-			s.mu.Unlock()
-			return ManagedProcess{}, false, fmt.Errorf("%w: limit=%d", ErrMaxProcessesReached, s.cfg.MaxProcesses)
-		}
 		if openedAt, open := s.circuitOpen[spec.ModelID]; open {
 			if time.Since(openedAt) < s.cfg.CrashLoopCooldown {
 				s.mu.Unlock()
@@ -898,6 +892,18 @@ func (s *Supervisor) EnsureModel(ctx context.Context, spec LaunchSpec) (ManagedP
 	if memErr != nil {
 		s.mu.Unlock()
 		return ManagedProcess{}, false, memErr
+	}
+	if !exists && len(s.procs) >= s.cfg.MaxProcesses {
+		// Try evicting one idle non-pinned LRU process to free a process slot.
+		if slotVictim := s.evictOneIdleLocked(spec.ModelID); slotVictim != nil {
+			evictedProcs = append(evictedProcs, slotVictim)
+		} else {
+			s.mu.Unlock()
+			for _, ep := range evictedProcs {
+				stopManagedProcess(context.Background(), ep)
+			}
+			return ManagedProcess{}, false, fmt.Errorf("%w: limit=%d", ErrMaxProcessesReached, s.cfg.MaxProcesses)
+		}
 	}
 	_ = evictedIDs
 	restarts := 0
@@ -988,6 +994,7 @@ func (s *Supervisor) EnsureModel(ctx context.Context, spec LaunchSpec) (ManagedP
 		return ManagedProcess{}, false, errors.New("managed engine launch superseded")
 	}
 	s.procs[spec.ModelID] = mp
+	delete(s.health, spec.ModelID)
 	cp := *mp
 	s.mu.Unlock()
 	s.wg.Add(1)

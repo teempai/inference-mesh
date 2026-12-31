@@ -240,8 +240,9 @@ func (e *Engine) Snapshot(nodes []node.Node) CatalogSnapshot {
 
 func (e *Engine) dynamicLiveModels(nodes []node.Node, known map[string]bool) []RunnableModel {
 	type liveEntry struct {
-		nodes  []node.Node
-		loaded bool
+		nodes      []node.Node
+		loaded     bool
+		downloaded bool
 	}
 	byID := map[string]*liveEntry{}
 	for _, n := range nodes {
@@ -270,16 +271,19 @@ func (e *Engine) dynamicLiveModels(nodes []node.Node, known map[string]bool) []R
 		}
 		for _, id := range n.DownloadedModels {
 			id = strings.TrimSpace(id)
-			if id == "" || known[id] || seenOnNode[id] {
+			if id == "" || known[id] {
 				continue
 			}
-			seenOnNode[id] = true
 			ent := byID[id]
 			if ent == nil {
 				ent = &liveEntry{}
 				byID[id] = ent
 			}
-			ent.nodes = append(ent.nodes, n)
+			ent.downloaded = true
+			if !seenOnNode[id] {
+				seenOnNode[id] = true
+				ent.nodes = append(ent.nodes, n)
+			}
 		}
 	}
 	if len(byID) == 0 {
@@ -339,7 +343,7 @@ func (e *Engine) dynamicLiveModels(nodes []node.Node, known map[string]bool) []R
 			EligibleNodes: nodeIDs,
 			Runtime:       rt,
 			EstimatedTokS: round2(math.Min(1500, bw*0.15)),
-			Downloaded:    true,
+			Downloaded:    ent.downloaded,
 			Loaded:        ent.loaded,
 			Replicas:      len(nodeIDs),
 			ReplicaGroups: groups,
@@ -549,7 +553,8 @@ func (e *Engine) fit(m Model, nodes []node.Node) RunnableModel {
 		rm.Replicas = 1
 		rm.EstimatedTokS = estimateDistributedTokS(m, bw)
 		if strat == "pp" {
-			// Build proportional layer split metadata via planner.
+			// Build proportional layer split metadata via planner and require
+			// planner agreement before advertising PP as runnable.
 			pnodes := make([]planner.Node, 0, len(aggNodes))
 			byID := map[string]node.Node{}
 			for _, n := range approved {
@@ -564,6 +569,14 @@ func (e *Engine) fit(m Model, nodes []node.Node) RunnableModel {
 				pnodes = append(pnodes, planner.Node{ID: n.ID, Role: n.Role, MemoryGB: n.UsableMemoryGB(), BandwidthGBs: n.Hardware.MemoryBandwidthGBs, Links: links})
 			}
 			p := planner.Plan(planner.Model{ID: m.ID, RequiredMemoryGB: required}, pnodes)
+			if p.Strategy != "pp" || len(p.LayerSplits) < 2 {
+				rm.Placement = "none"
+				rm.Runnable = false
+				rm.EligibleNodes = nil
+				rm.Replicas = 0
+				rm.Reasons = []string{"pipeline_parallel_validation_failed"}
+				return rm
+			}
 			rm.LayerSplits = p.LayerSplits
 			rm.ReplicaGroups = p.ReplicaGroups
 		}
@@ -665,41 +678,44 @@ var distributedRuntimes = map[string]bool{
 
 // aggregateDistributed finds a local fast-interconnect TP island, a sparse-MoE
 // EP island, or (when allowPP is true) a wired heterogeneous PP group whose
-// aggregate memory can hold the model.
+// aggregate memory can hold the model. Every selected node must support the
+// same distributed runtime and satisfy per-node disk/auto-download guardrails.
 func aggregateDistributed(m Model, approved []node.Node, required float64, allowPP bool) (float64, []string, float64, string, string, bool) {
 	if len(approved) < 2 {
 		return 0, nil, 0, "", "", false
 	}
-	var runtimeName string
-	for _, rt := range m.Runtimes {
-		if distributedRuntimes[rt] {
-			// Prefer exo for MoE expert parallel when available.
-			if m.MoE && rt == "exo" {
-				runtimeName = rt
-				break
-			}
-			if runtimeName == "" {
-				runtimeName = rt
+	runtimes := make([]string, 0, len(m.Runtimes))
+	seenRT := map[string]bool{}
+	if m.MoE {
+		for _, rt := range m.Runtimes {
+			if rt == "exo" && distributedRuntimes[rt] && !seenRT[rt] {
+				runtimes = append(runtimes, rt)
+				seenRT[rt] = true
 			}
 		}
 	}
-	if runtimeName == "" {
-		return 0, nil, 0, "", "", false
+	for _, rt := range m.Runtimes {
+		if distributedRuntimes[rt] && !seenRT[rt] {
+			runtimes = append(runtimes, rt)
+			seenRT[rt] = true
+		}
 	}
+	for _, runtimeName := range runtimes {
+		if tot, ids, bw, strat, ok := aggregateDistributedForRuntime(m, approved, required, allowPP, runtimeName); ok {
+			return tot, ids, bw, runtimeName, strat, true
+		}
+	}
+	return 0, nil, 0, "", "", false
+}
+
+func aggregateDistributedForRuntime(m Model, approved []node.Node, required float64, allowPP bool, runtimeName string) (float64, []string, float64, string, bool) {
 	candidates := make([]node.Node, 0, len(approved))
 	for _, n := range approved {
 		if !n.HasRuntime(runtimeName) {
-			ok := false
-			for _, rt := range m.Runtimes {
-				if distributedRuntimes[rt] && n.HasRuntime(rt) {
-					ok = true
-					runtimeName = rt
-					break
-				}
-			}
-			if !ok {
-				continue
-			}
+			continue
+		}
+		if !n.HasModelDownloaded(m.ID) && !diskDownloadAllowed(n, m) {
+			continue
 		}
 		if !m.MoE && (strings.Contains(strings.ToLower(n.Role), "laptop") || strings.Contains(strings.ToLower(n.Role), "transient") || n.Hardware.OnBattery) {
 			continue
@@ -707,7 +723,7 @@ func aggregateDistributed(m Model, approved []node.Node, required float64, allow
 		candidates = append(candidates, n)
 	}
 	if len(candidates) < 2 {
-		return 0, nil, 0, "", "", false
+		return 0, nil, 0, "", false
 	}
 	sort.SliceStable(candidates, func(i, j int) bool {
 		if candidates[i].UsableMemoryGB() != candidates[j].UsableMemoryGB() {
@@ -716,17 +732,31 @@ func aggregateDistributed(m Model, approved []node.Node, required float64, allow
 		return candidates[i].ID < candidates[j].ID
 	})
 	if m.MoE {
+		epNodes := candidates
+		hasMeasuredLinks := false
+		for _, n := range candidates {
+			if len(n.Links) > 0 {
+				hasMeasuredLinks = true
+				break
+			}
+		}
+		if hasMeasuredLinks {
+			epNodes = wiredComponentNodes(candidates)
+			if len(epNodes) < 2 {
+				return 0, nil, 0, "", false
+			}
+		}
 		var total float64
 		var ids []string
 		maxBW := 0.0
-		for _, n := range candidates {
+		for _, n := range epNodes {
 			total += n.UsableMemoryGB()
 			ids = append(ids, n.ID)
 			if n.Hardware.MemoryBandwidthGBs > maxBW {
 				maxBW = n.Hardware.MemoryBandwidthGBs
 			}
 		}
-		return round2(total), ids, maxBW, runtimeName, "ep", true
+		return round2(total), ids, maxBW, "ep", true
 	}
 	// 1. Try symmetric TP island on fast interconnects (every shard fits required/k).
 	island := []node.Node{candidates[0]}
@@ -760,7 +790,7 @@ func aggregateDistributed(m Model, approved []node.Node, required float64, allow
 				for _, n := range sub {
 					ids = append(ids, n.ID)
 				}
-				return round2(subTotal), ids, maxBW, runtimeName, "tp", true
+				return round2(subTotal), ids, maxBW, "tp", true
 			}
 		}
 	}
@@ -779,14 +809,17 @@ func aggregateDistributed(m Model, approved []node.Node, required float64, allow
 				ids = append(ids, n.ID)
 			}
 			if wTotal+1e-9 >= required {
-				return round2(wTotal), ids, wBW, runtimeName, "pp", true
+				return round2(wTotal), ids, wBW, "pp", true
 			}
 		}
 	}
-	return 0, nil, 0, "", "", false
+	return 0, nil, 0, "", false
 }
 
 func isWiredNodeLink(l node.Link) bool {
+	if l.RTTMs > 15 {
+		return false
+	}
 	if l.IsFastInterconnect() {
 		return true
 	}
@@ -796,7 +829,7 @@ func isWiredNodeLink(l node.Link) bool {
 	case "1gbe":
 		return l.ThroughputGbps == 0 || l.ThroughputGbps >= 0.8
 	case "mesh_vpn":
-		return l.ThroughputGbps >= 1
+		return l.ThroughputGbps >= 1 && (l.RTTMs == 0 || l.RTTMs <= 15)
 	}
 	return false
 }

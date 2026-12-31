@@ -32,25 +32,28 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 
 echo "Installing inference-mesh (${ASSET}) into ${INSTALL_DIR}..."
 if curl -fsSL "${BASE_URL}/${ASSET}" -o "${TMP_DIR}/mesh" && curl -fsSL "${BASE_URL}/SHA256SUMS.txt" -o "${TMP_DIR}/SHA256SUMS.txt"; then
-  EXPECTED="$(grep " ${ASSET}\$" "${TMP_DIR}/SHA256SUMS.txt" | awk '{print $1}')"
-  if [ -n "$EXPECTED" ]; then
-    if command -v sha256sum >/dev/null 2>&1; then
-      ACTUAL="$(sha256sum "${TMP_DIR}/mesh" | awk '{print $1}')"
-    else
-      ACTUAL="$(shasum -a 256 "${TMP_DIR}/mesh" | awk '{print $1}')"
-    fi
-    if [ "$ACTUAL" != "$EXPECTED" ]; then
-      echo "SHA-256 verification failed: expected ${EXPECTED}, got ${ACTUAL}" >&2
-      exit 1
-    fi
+  MATCH_COUNT="$(grep -cE "^[0-9a-fA-F]{64}[[:space:]]+${ASSET}\$" "${TMP_DIR}/SHA256SUMS.txt" || true)"
+  if [ "$MATCH_COUNT" != "1" ]; then
+    echo "SHA-256 verification failed: expected exactly 1 checksum entry for ${ASSET} in SHA256SUMS.txt, found ${MATCH_COUNT}" >&2
+    exit 1
+  fi
+  EXPECTED="$(grep -E "^[0-9a-fA-F]{64}[[:space:]]+${ASSET}\$" "${TMP_DIR}/SHA256SUMS.txt" | awk '{print tolower($1)}')"
+  if command -v sha256sum >/dev/null 2>&1; then
+    ACTUAL="$(sha256sum "${TMP_DIR}/mesh" | awk '{print tolower($1)}')"
+  else
+    ACTUAL="$(shasum -a 256 "${TMP_DIR}/mesh" | awk '{print tolower($1)}')"
+  fi
+  if [ -z "$ACTUAL" ] || [ "$ACTUAL" != "$EXPECTED" ]; then
+    echo "SHA-256 verification failed: expected ${EXPECTED}, got ${ACTUAL}" >&2
+    exit 1
   fi
   chmod +x "${TMP_DIR}/mesh"
   mv "${TMP_DIR}/mesh" "${INSTALL_DIR}/mesh"
   echo "Installed ${INSTALL_DIR}/mesh (verified SHA-256)."
 elif command -v go >/dev/null 2>&1; then
-  echo "Prebuilt release not available yet; falling back to go install..."
-  GOBIN="$INSTALL_DIR" go install "github.com/${REPO}/cmd/mesh@latest"
-  echo "Installed ${INSTALL_DIR}/mesh via Go."
+  echo "Prebuilt release not available yet; falling back to go install (${VERSION})..."
+  GOBIN="$INSTALL_DIR" go install "github.com/${REPO}/cmd/mesh@${VERSION}"
+  echo "Installed ${INSTALL_DIR}/mesh via Go (${VERSION})."
 else
   echo "Could not download release binary and Go is not installed." >&2
   exit 1

@@ -164,7 +164,7 @@ All CLI commands support `--json` and `--help`.
 | `MESH_MESH_NAME` | Shared mDNS name (default `mesh.local`) |
 | `MESH_STATE` / `MESH_POLICY` | Paths to persisted cluster state and policy JSON |
 
-## Project Status (`v0.5.0`)
+## Project Status (`v0.5.1`)
 
 `inference-mesh` is a complete, zero-external-dependency, self-healing local distributed inference stack tested live across macOS, Linux, and Windows:
 

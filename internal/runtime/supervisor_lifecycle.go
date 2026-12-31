@@ -194,12 +194,21 @@ func (s *Supervisor) restartAfterBackoff(modelID string, epoch uint64, spec Laun
 		s.mu.Unlock()
 		return
 	}
+	_, evictedProcs, memErr := s.prepareMemoryLocked(spec)
+	if memErr != nil {
+		s.mu.Unlock()
+		s.recordRestartFailure(modelID, spec, restarts, memErr)
+		return
+	}
 	s.epochs[modelID]++
 	newEpoch := s.epochs[modelID]
 	if st := s.crashStates[modelID]; st != nil {
 		st.pendingRestart = false
 	}
 	s.mu.Unlock()
+	for _, ep := range evictedProcs {
+		stopManagedProcess(context.Background(), ep)
+	}
 
 	binary, args, extraEnv, err := BuildLaunchCommand(spec)
 	if err != nil {
@@ -242,6 +251,7 @@ func (s *Supervisor) restartAfterBackoff(modelID string, epoch uint64, spec Laun
 		return
 	}
 	s.procs[modelID] = mp
+	delete(s.health, modelID)
 	s.totalRestarts++
 	s.mu.Unlock()
 	s.wg.Add(1)
@@ -440,11 +450,34 @@ func (s *Supervisor) prepareMemoryLocked(spec LaunchSpec) ([]string, []*ManagedP
 	ids := make([]string, 0, len(selected))
 	for _, mp := range selected {
 		delete(s.procs, mp.ModelID)
+		delete(s.health, mp.ModelID)
 		s.epochs[mp.ModelID]++
 		ids = append(ids, mp.ModelID)
 	}
 	s.evictions += len(selected)
 	return ids, selected, nil
+}
+
+// evictOneIdleLocked evicts the single oldest idle non-pinned process to free
+// a process slot when MaxProcesses would otherwise be exceeded. Caller holds s.mu.
+func (s *Supervisor) evictOneIdleLocked(excludeModelID string) *ManagedProcess {
+	var best *ManagedProcess
+	for id, mp := range s.procs {
+		if id == excludeModelID || mp.ActiveRequests > 0 || mp.Pinned || isP0Priority(mp.Priority) || mp.State == "crash_loop" {
+			continue
+		}
+		if best == nil || mp.LastUsed.Before(best.LastUsed) || (mp.LastUsed.Equal(best.LastUsed) && mp.ModelID < best.ModelID) {
+			best = mp
+		}
+	}
+	if best == nil {
+		return nil
+	}
+	delete(s.procs, best.ModelID)
+	delete(s.health, best.ModelID)
+	s.epochs[best.ModelID]++
+	s.evictions++
+	return best
 }
 
 // EvictForMemory evicts idle LRU models until the configured VRAM/RAM budgets
@@ -494,6 +527,7 @@ func (s *Supervisor) EvictForMemory(neededGB float64) ([]string, error) {
 	ids := make([]string, 0, len(selected))
 	for _, mp := range selected {
 		delete(s.procs, mp.ModelID)
+		delete(s.health, mp.ModelID)
 		s.epochs[mp.ModelID]++
 		ids = append(ids, mp.ModelID)
 	}
