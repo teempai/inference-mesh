@@ -1,0 +1,98 @@
+{
+  "version": 1,
+  "local_only": true,
+  "header_prefix": "X-QoS",
+  "auto_expose_runnable_models": true,
+  "scheduler": {
+    "yield_p2_when_high_active": true,
+    "interactive_hold_ms": 250,
+    "max_yield_hold_ms": 15000,
+    "p3_max_concurrent_fraction": 0.5,
+    "default_timeout_s": 300.0,
+    "max_deadline_ms": 300000,
+    "chunked_prefill_tokens": 1024
+  },
+  "lanes": {
+    "realtime": {
+      "priority": 0,
+      "sub_priority": 0,
+      "default_capability": "fast",
+      "allowed_capabilities": ["fast", "guard"],
+      "default_deadline_ms": 1500,
+      "max_deadline_ms": 4000,
+      "supersede_enabled": true
+    },
+    "interactive": {
+      "priority": 1,
+      "sub_priority": 10,
+      "default_capability": "reasoning",
+      "allowed_capabilities": ["auto", "reasoning", "code", "fast", "vision"],
+      "supersede_enabled": false
+    },
+    "background": {
+      "priority": 2,
+      "sub_priority": 20,
+      "default_capability": "reasoning",
+      "allowed_capabilities": ["auto", "reasoning", "code", "fast"],
+      "supersede_enabled": false
+    },
+    "batch": {
+      "priority": 3,
+      "sub_priority": 40,
+      "default_capability": "embed",
+      "allowed_capabilities": ["embed", "fast"],
+      "supersede_enabled": false
+    }
+  },
+  "capabilities": {
+    "reasoning": {
+      "require_tags": ["local", "approved"],
+      "prefer_roles": ["high_ram_island", "gpu_node"],
+      "cascade_enabled": false
+    },
+    "code": {
+      "require_tags": ["local", "approved"],
+      "prefer_roles": ["gpu_node", "high_ram_island"],
+      "cascade_enabled": true,
+      "cascade_escalation_capability": "reasoning"
+    },
+    "fast": {
+      "require_tags": ["local", "approved", "low_latency"],
+      "prefer_roles": ["gpu_node", "high_ram_island"],
+      "enforced_params": {
+        "temperature": 0
+      }
+    },
+    "embed": {
+      "require_tags": ["local", "approved"],
+      "prefer_roles": ["gpu_node", "control_plane"]
+    }
+  },
+  "automation": {
+    "auto_discover_local_runtimes": true,
+    "auto_plan": true,
+    "auto_launch_engines": false,
+    "auto_reconfigure_shards": false,
+    "allow_pipeline_parallel": true,
+    "cascade_auto": true,
+    "specdec_auto": true
+  },
+  "safety": {
+    "require_explicit_peer_approval": true,
+    "auto_approve_local_self": true,
+    "allow_battery_nodes_for_sharding": false,
+    "bind_managed_engines_loopback_only": true,
+    "allowed_managed_runtimes": ["llama-server", "rpc-server", "vllm-mlx", "mlx-lm", "exo", "ollama", "vllm", "sglang"],
+    "max_managed_processes": 4
+  },
+  "sidecars": {
+    "enabled": false,
+    "tts": false,
+    "stt": false,
+    "image": false
+  },
+  "overrides": {
+    "models": {},
+    "nodes": {}
+  }
+}
