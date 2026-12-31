@@ -2,11 +2,13 @@ package router
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/teempai/inference-mesh/internal/policy"
@@ -99,5 +101,80 @@ func TestSidecarEndpointsFailClosedWhenDisabledAndProxyWhenEnabled(t *testing.T)
 	srvOn.ServeHTTP(recImg, reqImg)
 	if recImg.Code != http.StatusOK || !strings.Contains(recImg.Body.String(), "b64_json") || recImg.Header().Get("X-Mesh-Sidecar") != "image" {
 		t.Fatalf("ImageGen proxy failed: code=%d hdr=%q body=%q", recImg.Code, recImg.Header().Get("X-Mesh-Sidecar"), recImg.Body.String())
+	}
+}
+
+func TestSidecarColdStartAndReloadAfterEviction(t *testing.T) {
+	prov := NewStaticProvider(FleetSnapshot{})
+	var loads atomic.Int32
+	var activeSrv *httptest.Server
+	startBackend := func() *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":[{"b64_json":"RELOADED"}]}`))
+		}))
+	}
+	defer func() {
+		if activeSrv != nil {
+			activeSrv.Close()
+		}
+	}()
+
+	loader := ColdStartLoaderFunc(func(_ context.Context, modelID string) (ColdStartLoadResult, error) {
+		loads.Add(1)
+		activeSrv = startBackend()
+		prov.Set(FleetSnapshot{
+			Nodes: []NodeView{{
+				ID: "local-sidecar-image", URL: activeSrv.URL, State: "approved", Healthy: true,
+				Tags: []string{"local", "approved", "image"}, Runtime: "flux-server",
+				Models: []string{"flux-schnell-4bit"}, BandwidthGBs: 900,
+			}},
+		})
+		return ColdStartLoadResult{ModelID: modelID, Loaded: true}, nil
+	})
+
+	// 1. With auto_launch_engines=false, fail closed without invoking loader.
+	polNoAuto := DefaultPolicy()
+	sc := policy.DefaultSidecars()
+	sc.Enabled, sc.Image = true, true
+	polNoAuto.Sidecars = &sc
+	srvNoAuto, err := NewServer(Config{Policy: polNoAuto, Provider: prov, ColdStartLoader: loader})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recOff := httptest.NewRecorder()
+	reqOff := httptest.NewRequest(http.MethodPost, "/v1/images/generations", strings.NewReader(`{"model":"flux-schnell-4bit","prompt":"cat"}`))
+	reqOff.Header.Set("Content-Type", "application/json")
+	srvNoAuto.ServeHTTP(recOff, reqOff)
+	if recOff.Code != http.StatusServiceUnavailable || loads.Load() != 0 {
+		t.Fatalf("expected 503 with 0 loads when auto_launch_engines=false, got code=%d loads=%d", recOff.Code, loads.Load())
+	}
+
+	// 2. With auto_launch_engines=true, cold-start loads ImageGen on first request.
+	polAuto := DefaultPolicy()
+	auto := polAuto.EffectiveAutomation()
+	auto.AutoLaunchEngines = true
+	polAuto.Automation = &auto
+	polAuto.Sidecars = &sc
+	srvAuto, err := NewServer(Config{Policy: polAuto, Provider: prov, ColdStartLoader: loader})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec1 := httptest.NewRecorder()
+	req1 := httptest.NewRequest(http.MethodPost, "/v1/images/generations", strings.NewReader(`{"model":"flux-schnell-4bit","prompt":"cat"}`))
+	req1.Header.Set("Content-Type", "application/json")
+	srvAuto.ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusOK || !strings.Contains(rec1.Body.String(), "RELOADED") || loads.Load() != 1 {
+		t.Fatalf("expected cold-start load on first image request, got code=%d loads=%d body=%s", rec1.Code, loads.Load(), rec1.Body.String())
+	}
+
+	// 3. Simulate ImageGen yielding VRAM (backend shuts down); next request reloads transparently.
+	activeSrv.Close()
+	rec2 := httptest.NewRecorder()
+	req2 := httptest.NewRequest(http.MethodPost, "/v1/images/generations", strings.NewReader(`{"model":"flux-schnell-4bit","prompt":"dog"}`))
+	req2.Header.Set("Content-Type", "application/json")
+	srvAuto.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK || !strings.Contains(rec2.Body.String(), "RELOADED") || loads.Load() != 2 {
+		t.Fatalf("expected transparent reload after eviction, got code=%d loads=%d body=%s", rec2.Code, loads.Load(), rec2.Body.String())
 	}
 }

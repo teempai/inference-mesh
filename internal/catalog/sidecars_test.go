@@ -45,8 +45,24 @@ func TestPlanSidecarsOptimalHeterogeneousPlacement(t *testing.T) {
 	byKind := map[string]SidecarPlacement{}
 	for _, p := range plan.Placements {
 		byKind[p.Kind] = p
-		if p.Strategy != "single" || !p.Pinned {
-			t.Fatalf("sidecar %s must be single-node and pinned by default: %+v", p.Kind, p)
+		if p.Strategy != "single" {
+			t.Fatalf("sidecar %s must be single-node: %+v", p.Kind, p)
+		}
+		if (p.Kind == SidecarTTS || p.Kind == SidecarSTT) && !p.Pinned {
+			t.Fatalf("voice sidecar %s must be pinned by default: %+v", p.Kind, p)
+		}
+		if p.Kind == SidecarImage && p.Pinned {
+			t.Fatalf("image sidecar must be yieldable (unpinned) by default: %+v", p)
+		}
+	}
+	// Verify explicit PinImage=true pins ImageGen.
+	pinImg := true
+	cfgPinImg := cfg
+	cfgPinImg.PinImage = &pinImg
+	planPinImg := PlanSidecars(nodes, cfgPinImg, nil)
+	for _, p := range planPinImg.Placements {
+		if p.Kind == SidecarImage && !p.Pinned {
+			t.Fatalf("expected image sidecar pinned when PinImage=true: %+v", p)
 		}
 	}
 	// ImageGen should prefer the high-bandwidth discrete GPU (win-gpu) with Flux.

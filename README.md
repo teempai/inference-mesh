@@ -92,13 +92,13 @@ On the second machine (Mac, Linux, or Windows):
 
 ### Optional Sidecars: Voice (TTS / STT) & Image Generation
 
-Small sidecar models (text-to-speech, speech-to-text, and image generation) are **off by default** so your cluster stays lean if you only want LLMs. Turn them on whenever you want and `inference-mesh` automatically picks the best models and machines for your hardware (e.g., placing Flux/SDXL on your fastest discrete GPU or unified-memory node, keeping lightweight Kokoro TTS / Whisper STT off your primary LLM island, and pinning sidecars so large LLM loads don't evict them):
+Small sidecar models (text-to-speech, speech-to-text, and image generation) are **off by default** so your cluster stays lean if you only want LLMs. Turn them on whenever you want and `inference-mesh` automatically picks the best models and machines for your hardware (e.g., placing Flux/SDXL on your fastest discrete GPU or unified-memory node and keeping lightweight Kokoro TTS / Whisper STT off your primary LLM island). Lightweight voice sidecars (TTS/STT) stay pinned for instant response, while ImageGen stays warm whenever VRAM is free and yields automatically to chat LLMs under memory pressure (pass `--pin-image` if you want ImageGen locked hot permanently):
 
 ```bash
 # Preview the automatic optimal sidecar layout for your online hardware
 ./mesh sidecars plan --all
 
-# Enable all (or pick individual modalities: --tts, --stt, --image)
+# Enable all (or pick individual modalities: --tts, --stt, --image; add --pin-image to keep ImageGen pinned)
 ./mesh sidecars enable --all --apply
 ```
 
@@ -137,7 +137,7 @@ All CLI commands support `--json` and `--help`.
 - `mesh up [--listen host:port] [--policy path] [--state path] [--auto] [--no-auto] [--mock]` — Start the local gateway, automatic engine discovery, peer sync, `:5353` mDNS responder, and `/ui` (`--auto` enables plug-and-play cold-start load/pull & shard reconciliation)
 - `mesh pair [--advertise URL] [--ttl 10m] [--insecure-plaintext]` — Generate a 1-command mTLS-by-default pairing token to add another machine
 - `mesh join --token <token> [--no-auto]` — Pair this machine to an existing cluster in one command (auto-enrolling a CA-signed mTLS cert via CSR)
-- `mesh sidecars <status|plan|enable|disable> [--tts|--stt|--image|--all] [--apply]` — Enable and auto-configure optional local TTS, STT, and ImageGen sidecars
+- `mesh sidecars <status|plan|enable|disable> [--tts|--stt|--image|--all] [--pin-image] [--no-pin] [--apply]` — Enable and auto-configure optional local TTS, STT, and ImageGen sidecars
 - `mesh service <install|uninstall|status> [--dry-run]` — Generate or inspect native OS background services (`systemd`, `launchd`, Windows Service)
 - `mesh bootstrap [--install] [--engine llama.cpp|ollama|mlx-lm] [--apply] [--dry-run]` — Inspect local hardware/engines, print OS firewall commands, or install the recommended local inference engine (`--install`)
 - `mesh probe-links [--save]` — Measure live RTT (ms) and throughput (Gbps) between paired peers (`rdma`, `10gbe`, `1gbe`, `wifi`, `mesh_vpn`)

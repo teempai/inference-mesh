@@ -156,8 +156,24 @@ func (s *Server) handleSidecar(w http.ResponseWriter, r *http.Request, laneName,
 	if cp, ok := pol.Capabilities[kind]; ok {
 		requireTags = cp.RequireTags
 	}
+	coldTarget := reqModel
+	if coldTarget == "" {
+		coldTarget = "sidecar:" + kind
+	}
 	snap := s.provider.Snapshot()
 	candidates := selectSidecarCandidates(snap.Nodes, kind, reqModel, pol, requireTags)
+	coldAttempted := false
+	if len(candidates) == 0 && s.coldStart != nil && pol.EffectiveAutomation().AutoLaunchEngines {
+		coldAttempted = true
+		if res, cerr := s.ensureColdStart(r.Context(), coldTarget); cerr != nil {
+			status, payload := coldStartErrorPayload(coldTarget, cerr, res, map[string]any{"sidecar": kind, "endpoint": endpoint})
+			s.metrics.bumpError(payload.Code)
+			WriteError(w, status, payload)
+			return
+		}
+		snap = s.provider.Snapshot()
+		candidates = selectSidecarCandidates(snap.Nodes, kind, reqModel, pol, requireTags)
+	}
 	if len(candidates) == 0 {
 		s.metrics.bumpError("no_capacity")
 		WriteError(w, http.StatusServiceUnavailable, ErrorPayload{
@@ -179,73 +195,94 @@ func (s *Server) handleSidecar(w http.ResponseWriter, r *http.Request, laneName,
 	}
 
 	var lastErr error
-	for _, n := range candidates {
-		if err := policy.ValidateEndpoint(n.URL); err != nil {
-			lastErr = err
-			continue
-		}
-		target := strings.TrimRight(n.URL, "/") + endpoint
-		upReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, target, bytes.NewReader(raw))
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		if ct != "" {
-			upReq.Header.Set("Content-Type", ct)
-		} else if kind != "stt" {
-			upReq.Header.Set("Content-Type", "application/json")
-		}
-		if acc := r.Header.Get("Accept"); acc != "" {
-			upReq.Header.Set("Accept", acc)
-		}
-		resp, err := client.Do(upReq)
-		if err != nil {
-			lastErr = err
-			s.breaker.RecordFailure(n.ID)
-			continue
-		}
-		if resp.StatusCode >= 500 {
-			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	for attempt := 0; attempt < 2; attempt++ {
+		dialFailed := false
+		for _, n := range candidates {
+			if err := policy.ValidateEndpoint(n.URL); err != nil {
+				lastErr = err
+				continue
+			}
+			target := strings.TrimRight(n.URL, "/") + endpoint
+			upReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, target, bytes.NewReader(raw))
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			if ct != "" {
+				upReq.Header.Set("Content-Type", ct)
+			} else if kind != "stt" {
+				upReq.Header.Set("Content-Type", "application/json")
+			}
+			if acc := r.Header.Get("Accept"); acc != "" {
+				upReq.Header.Set("Accept", acc)
+			}
+			resp, err := client.Do(upReq)
+			if err != nil {
+				lastErr = err
+				dialFailed = true
+				s.breaker.RecordFailure(n.ID)
+				continue
+			}
+			if resp.StatusCode >= 500 {
+				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+				_ = resp.Body.Close()
+				lastErr = fmt.Errorf("upstream %s returned HTTP %d", n.ID, resp.StatusCode)
+				s.breaker.RecordFailure(n.ID)
+				continue
+			}
+			if resp.ContentLength > maxSidecarBodyBytes {
+				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+				_ = resp.Body.Close()
+				WriteError(w, http.StatusBadGateway, ErrorPayload{
+					Code: "sidecar_response_too_large", Message: fmt.Sprintf("sidecar response (%d bytes) exceeds %d byte limit", resp.ContentLength, maxSidecarBodyBytes), Component: "router-sidecar",
+				})
+				return
+			}
+			respBody, rerr := io.ReadAll(io.LimitReader(resp.Body, maxSidecarBodyBytes+1))
 			_ = resp.Body.Close()
-			lastErr = fmt.Errorf("upstream %s returned HTTP %d", n.ID, resp.StatusCode)
-			s.breaker.RecordFailure(n.ID)
-			continue
-		}
-		if resp.ContentLength > maxSidecarBodyBytes {
-			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-			_ = resp.Body.Close()
-			WriteError(w, http.StatusBadGateway, ErrorPayload{
-				Code: "sidecar_response_too_large", Message: fmt.Sprintf("sidecar response (%d bytes) exceeds %d byte limit", resp.ContentLength, maxSidecarBodyBytes), Component: "router-sidecar",
+			if rerr != nil {
+				lastErr = rerr
+				s.breaker.RecordFailure(n.ID)
+				continue
+			}
+			if int64(len(respBody)) > maxSidecarBodyBytes {
+				WriteError(w, http.StatusBadGateway, ErrorPayload{
+					Code: "sidecar_response_too_large", Message: fmt.Sprintf("sidecar response exceeds %d byte limit", maxSidecarBodyBytes), Component: "router-sidecar",
+				})
+				return
+			}
+			s.breaker.RecordSuccess(n.ID)
+			if rct := resp.Header.Get("Content-Type"); rct != "" {
+				w.Header().Set("Content-Type", rct)
+			}
+			w.Header().Set("X-Mesh-Node", n.ID)
+			w.Header().Set("X-Mesh-Sidecar", kind)
+			w.Header().Set("X-Mesh-Local-Only", "true")
+			w.WriteHeader(resp.StatusCode)
+			_, _ = w.Write(respBody)
+			s.metrics.record(RequestRecord{
+				At: time.Now().UTC(), Lane: laneName, Capability: kind, Node: n.ID,
+				Status: resp.StatusCode, LatencyMs: time.Since(start).Milliseconds(),
 			})
 			return
 		}
-		respBody, rerr := io.ReadAll(io.LimitReader(resp.Body, maxSidecarBodyBytes+1))
-		_ = resp.Body.Close()
-		if rerr != nil {
-			lastErr = rerr
-			s.breaker.RecordFailure(n.ID)
-			continue
+		// If a previously registered sidecar yielded/exited (connection failure)
+		// and managed cold-start is enabled, reload it once on demand and retry.
+		if dialFailed && !coldAttempted && s.coldStart != nil && pol.EffectiveAutomation().AutoLaunchEngines {
+			coldAttempted = true
+			if res, cerr := s.ensureColdStart(r.Context(), coldTarget); cerr != nil {
+				status, payload := coldStartErrorPayload(coldTarget, cerr, res, map[string]any{"sidecar": kind, "endpoint": endpoint})
+				s.metrics.bumpError(payload.Code)
+				WriteError(w, status, payload)
+				return
+			}
+			snap = s.provider.Snapshot()
+			candidates = selectSidecarCandidates(snap.Nodes, kind, reqModel, pol, requireTags)
+			if len(candidates) > 0 {
+				continue
+			}
 		}
-		if int64(len(respBody)) > maxSidecarBodyBytes {
-			WriteError(w, http.StatusBadGateway, ErrorPayload{
-				Code: "sidecar_response_too_large", Message: fmt.Sprintf("sidecar response exceeds %d byte limit", maxSidecarBodyBytes), Component: "router-sidecar",
-			})
-			return
-		}
-		s.breaker.RecordSuccess(n.ID)
-		if rct := resp.Header.Get("Content-Type"); rct != "" {
-			w.Header().Set("Content-Type", rct)
-		}
-		w.Header().Set("X-Mesh-Node", n.ID)
-		w.Header().Set("X-Mesh-Sidecar", kind)
-		w.Header().Set("X-Mesh-Local-Only", "true")
-		w.WriteHeader(resp.StatusCode)
-		_, _ = w.Write(respBody)
-		s.metrics.record(RequestRecord{
-			At: time.Now().UTC(), Lane: laneName, Capability: kind, Node: n.ID,
-			Status: resp.StatusCode, LatencyMs: time.Since(start).Milliseconds(),
-		})
-		return
+		break
 	}
 
 	s.metrics.bumpError("upstream_failed")

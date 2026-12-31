@@ -387,6 +387,27 @@ func BuildLaunchCommand(spec LaunchSpec) (string, []string, map[string]string, e
 		extraEnv["OLLAMA_HOST"] = net.JoinHostPort(host, portStr)
 		return "ollama", []string{"serve"}, extraEnv, nil
 
+	case "kokoro-fastapi":
+		return "kokoro-fastapi", []string{"--host", host, "--port", portStr}, extraEnv, nil
+
+	case "speaches":
+		return "speaches", []string{"--host", host, "--port", portStr}, extraEnv, nil
+
+	case "whisper-server":
+		return "whisper-server", []string{"--model", modelArg, "--host", host, "--port", portStr}, extraEnv, nil
+
+	case "mlx-audio":
+		return "mlx_audio.server", []string{"--model", modelArg, "--host", host, "--port", portStr}, extraEnv, nil
+
+	case "flux-server":
+		return "flux-server", []string{"--model", modelArg, "--host", host, "--port", portStr}, extraEnv, nil
+
+	case "mflux":
+		return "mflux-serve", []string{"--model", modelArg, "--host", host, "--port", portStr}, extraEnv, nil
+
+	case "sd-server":
+		return "sd-server", []string{"--model", modelArg, "--host", host, "--port", portStr}, extraEnv, nil
+
 	default:
 		return "", nil, nil, fmt.Errorf("%w: unsupported runtime %q", ErrRuntimeNotAllowed, spec.Runtime)
 	}
@@ -408,6 +429,12 @@ func defaultPortForRuntime(rt string) int {
 		return 52415
 	case "sglang":
 		return 30000
+	case "kokoro-fastapi":
+		return 8880
+	case "speaches", "whisper-server", "mlx-audio":
+		return 8001
+	case "flux-server", "mflux", "sd-server":
+		return 7860
 	default:
 		return 8081
 	}

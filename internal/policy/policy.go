@@ -135,31 +135,47 @@ func DefaultSafety() SafetyConfig {
 		AutoApproveLocalSelf:           true,
 		AllowBatteryNodesForSharding:   false,
 		BindManagedEnginesLoopbackOnly: true,
-		AllowedManagedRuntimes:         []string{"llama-server", "rpc-server", "vllm-mlx", "mlx-lm", "exo", "ollama", "vllm", "sglang"},
-		MaxManagedProcesses:            4,
+		AllowedManagedRuntimes: []string{
+			"llama-server", "rpc-server", "vllm-mlx", "mlx-lm", "exo", "ollama", "vllm", "sglang",
+			"kokoro-fastapi", "speaches", "whisper-server", "mlx-audio", "flux-server", "mflux", "sd-server",
+		},
+		MaxManagedProcesses: 4,
 	}
 }
 
 // SidecarsConfig enables optional small modality sidecars (TTS, STT, and
 // ImageGen). Disabled by default; when enabled, inference-mesh automatically
-// selects optimal models and nodes for the cluster's hardware and pins them
-// against LRU VRAM eviction while preserving manual overrides.
+// selects optimal models and nodes for the cluster's hardware. Tiny voice
+// sidecars (TTS/STT) default to pinned (always warm), while heavier ImageGen
+// defaults to yieldable (stays warm when VRAM fits, yields gracefully to chat
+// LLMs under memory pressure unless pin_image is enabled).
 type SidecarsConfig struct {
 	Enabled         bool    `json:"enabled"`
 	TTS             bool    `json:"tts"`
 	STT             bool    `json:"stt"`
 	Image           bool    `json:"image"`
 	PinSidecars     *bool   `json:"pin_sidecars,omitempty"`
+	PinImage        *bool   `json:"pin_image,omitempty"`
 	MaxVRAMFraction float64 `json:"max_vram_fraction,omitempty"`
 }
 
-// PinSidecarsEnabled reports whether placed sidecars should be pinned against
-// LRU VRAM eviction (defaults to true whenever sidecars are enabled).
+// PinSidecarsEnabled reports whether lightweight voice sidecars (TTS/STT)
+// should be pinned against LRU VRAM eviction (defaults to true).
 func (s SidecarsConfig) PinSidecarsEnabled() bool {
 	if s.PinSidecars != nil {
 		return *s.PinSidecars
 	}
 	return true
+}
+
+// PinImageEnabled reports whether ImageGen sidecars should be pinned against
+// LRU VRAM eviction (defaults to false so ImageGen stays warm when VRAM fits
+// and yields gracefully to chat LLMs under memory pressure).
+func (s SidecarsConfig) PinImageEnabled() bool {
+	if s.PinImage != nil {
+		return *s.PinImage
+	}
+	return false
 }
 
 // KindEnabled reports whether a specific sidecar modality ("tts", "stt",
@@ -183,12 +199,14 @@ func (s SidecarsConfig) KindEnabled(kind string) bool {
 // DefaultSidecars returns conservative disabled-by-default sidecar settings.
 func DefaultSidecars() SidecarsConfig {
 	pin := true
+	pinImg := false
 	return SidecarsConfig{
 		Enabled:         false,
 		TTS:             false,
 		STT:             false,
 		Image:           false,
 		PinSidecars:     &pin,
+		PinImage:        &pinImg,
 		MaxVRAMFraction: 0.50,
 	}
 }
@@ -223,6 +241,9 @@ func (p *Policy) EffectiveSidecars() SidecarsConfig {
 	}
 	if s.PinSidecars == nil {
 		s.PinSidecars = def.PinSidecars
+	}
+	if s.PinImage == nil {
+		s.PinImage = def.PinImage
 	}
 	return s
 }

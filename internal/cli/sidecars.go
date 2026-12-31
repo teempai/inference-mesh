@@ -20,7 +20,7 @@ import (
 // and /v1/images/generations while preserving manual overrides.
 func cmdSidecars(ctx context.Context, args []string, streams IO) (int, any, *CLIError) {
 	spec := commonSpec()
-	spec.bools = append(spec.bools, "tts", "stt", "image", "all", "no-pin", "apply")
+	spec.bools = append(spec.bools, "tts", "stt", "image", "all", "no-pin", "pin-image", "apply")
 	p, cerr := parseFlags(args, spec)
 	if cerr != nil {
 		return 0, nil, cerr
@@ -30,7 +30,7 @@ func cmdSidecars(ctx context.Context, args []string, streams IO) (int, any, *CLI
 		action = strings.ToLower(strings.TrimSpace(p.positional[0]))
 	}
 	if len(p.positional) > 1 {
-		return 0, nil, usageErr("sidecars", "usage: mesh sidecars <status|plan|enable|disable> [--tts] [--stt] [--image] [--all] [--apply]")
+		return 0, nil, usageErr("sidecars", "usage: mesh sidecars <status|plan|enable|disable> [--tts] [--stt] [--image] [--all] [--pin-image] [--no-pin] [--apply]")
 	}
 	if action != "status" && action != "plan" && action != "enable" && action != "disable" {
 		return 0, nil, usageErr("sidecars", fmt.Sprintf("unknown sidecars action %q (want status, plan, enable, or disable)", action))
@@ -81,6 +81,11 @@ func cmdSidecars(ctx context.Context, args []string, streams IO) (int, any, *CLI
 		if p.bools["no-pin"] {
 			f := false
 			preview.PinSidecars = &f
+			preview.PinImage = &f
+		}
+		if p.bools["pin-image"] {
+			t := true
+			preview.PinImage = &t
 		}
 		plan := catalog.PlanSidecars(mgr.List(), preview, pol.Overrides)
 		return ExitOK, map[string]any{
@@ -111,16 +116,24 @@ func cmdSidecars(ctx context.Context, args []string, streams IO) (int, any, *CLI
 		if p.bools["no-pin"] {
 			f := false
 			sc.PinSidecars = &f
+			sc.PinImage = &f
 		} else {
 			t := true
 			sc.PinSidecars = &t
+			if p.bools["pin-image"] {
+				ti := true
+				sc.PinImage = &ti
+			}
 		}
 		pol.Sidecars = &sc
 		plan := catalog.PlanSidecars(mgr.List(), sc, pol.Overrides)
 
-		// Auto-pin optimal sidecars in overrides ONLY where the user has not
-		// already defined a manual override for that model.
-		if sc.PinSidecarsEnabled() && len(plan.Placements) > 0 {
+		// Auto-populate sidecar placement overrides ONLY where the user has not
+		// already defined a manual override for that model. Voice sidecars
+		// (TTS/STT) default to pinned p0; ImageGen defaults to unpinned p2 so
+		// it stays warm when VRAM fits and yields gracefully to chat LLMs under
+		// memory pressure unless --pin-image is passed.
+		if len(plan.Placements) > 0 {
 			if pol.Overrides == nil {
 				pol.Overrides = &policy.OverridesConfig{}
 			}
@@ -129,12 +142,16 @@ func cmdSidecars(ctx context.Context, args []string, streams IO) (int, any, *CLI
 			}
 			for _, pl := range plan.Placements {
 				if _, exists := pol.Overrides.Models[pl.ModelID]; !exists {
+					prio := "p2"
+					if pl.Pinned {
+						prio = "p0"
+					}
 					pol.Overrides.Models[pl.ModelID] = policy.ModelOverride{
 						Strategy: "single",
 						Nodes:    []string{pl.NodeID},
 						Runtime:  pl.Runtime,
-						Pinned:   true,
-						Priority: "p0",
+						Pinned:   pl.Pinned,
+						Priority: prio,
 					}
 				}
 			}
@@ -184,12 +201,12 @@ func cmdSidecars(ctx context.Context, args []string, streams IO) (int, any, *CLI
 			}
 		}
 		pol.Sidecars = &sc
-		// Clean up auto-pinned built-in sidecar overrides for any disabled
+		// Clean up auto-populated built-in sidecar overrides for any disabled
 		// modality while leaving unrelated or custom overrides untouched.
 		if pol.Overrides != nil && len(pol.Overrides.Models) > 0 {
 			for _, bs := range catalog.BuiltinSidecars() {
 				if !sc.KindEnabled(bs.Kind) {
-					if ov, ok := pol.Overrides.Models[bs.ID]; ok && ov.Strategy == "single" && ov.Priority == "p0" && ov.Pinned {
+					if ov, ok := pol.Overrides.Models[bs.ID]; ok && ov.Strategy == "single" && ((ov.Priority == "p0" && ov.Pinned) || (ov.Priority == "p2" && !ov.Pinned)) {
 						delete(pol.Overrides.Models, bs.ID)
 					}
 				}

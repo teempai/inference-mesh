@@ -106,6 +106,12 @@ func (l *daemonColdStartLoader) ensureModelLoaded(ctx context.Context, modelID s
 			Remediation: []string{"set automation.auto_launch_engines=true in policy.json", fmt.Sprintf("mesh load %s --execute", modelID)},
 		}
 	}
+	if strings.HasPrefix(modelID, "sidecar:") {
+		return l.ensureSidecarLoaded(ctx, strings.TrimSpace(strings.TrimPrefix(modelID, "sidecar:")), "", pol)
+	}
+	if scSpec, ok := catalog.LookupSidecar(modelID); ok {
+		return l.ensureSidecarLoaded(ctx, scSpec.Kind, scSpec.ID, pol)
+	}
 	eng := catalog.NewEngine(pol)
 	mod, ok := eng.Find(modelID)
 	if !ok {
@@ -268,6 +274,10 @@ func (l *daemonColdStartLoader) ensureModelLoaded(ctx context.Context, modelID s
 			ModelID: modelID, ModelPath: modelArg, Runtime: rt, Strategy: "single",
 			Host: host, Port: port, ContextLength: mod.DefaultContext,
 			EstimatedMemoryGB: required, EstimatedVRAMGB: required, EstimatedRAMGB: required,
+		}
+		if ov, ok := pol.ModelOverrideFor(modelID); ok {
+			spec.Pinned = ov.Pinned
+			spec.Priority = ov.Priority
 		}
 		if _, _, eerr := l.Supervisor.EnsureModel(ctx, spec); eerr != nil {
 			if l.Progress != nil {
@@ -436,4 +446,222 @@ func probeLocalEngineReady(ctx context.Context, addr string) bool {
 		}
 	}
 	return false
+}
+
+func (l *daemonColdStartLoader) ensureSidecarLoaded(ctx context.Context, kind, requestedModel string, pol *policy.Policy) (router.ColdStartLoadResult, error) {
+	kind = strings.ToLower(strings.TrimSpace(kind))
+	scCfg := pol.EffectiveSidecars()
+	if !scCfg.KindEnabled(kind) {
+		return router.ColdStartLoadResult{ModelID: requestedModel}, &router.ColdStartError{
+			Code: "sidecar_disabled", Message: fmt.Sprintf("sidecar modality %q is disabled in policy.sidecars", kind),
+			Status: http.StatusServiceUnavailable, Err: router.ErrColdStartDisabled,
+			Remediation: []string{fmt.Sprintf("mesh sidecars enable --%s --apply", kind), "mesh sidecars enable --all --apply"},
+		}
+	}
+	n, exists := l.Manager.Get(l.NodeID)
+	if !exists {
+		return router.ColdStartLoadResult{ModelID: requestedModel}, &router.ColdStartError{
+			Code: "local_node_missing", Message: fmt.Sprintf("local node %q is not enrolled", l.NodeID),
+			Status: http.StatusServiceUnavailable, Err: router.ErrColdStartFailed,
+			Remediation: []string{"mesh auto --apply --json", "mesh status --json"},
+		}
+	}
+	if n.State == node.StateQuarantined && strings.EqualFold(strings.TrimSpace(n.QuarantineReason), "revoked") {
+		return router.ColdStartLoadResult{ModelID: requestedModel}, &router.ColdStartError{
+			Code: "local_node_revoked", Message: fmt.Sprintf("local node %q is revoked", n.ID),
+			Status: http.StatusServiceUnavailable, Err: router.ErrColdStartFailed,
+			Remediation: []string{"mesh approve " + n.ID + " --tags local,approved", "mesh status --json"},
+		}
+	}
+
+	// Respect operator revocation on the dedicated local sidecar node record.
+	sidecarNodeID := "local-sidecar-" + kind
+	if existing, ok := l.Manager.Get(sidecarNodeID); ok && existing.State == node.StateQuarantined && strings.EqualFold(strings.TrimSpace(existing.QuarantineReason), "revoked") {
+		return router.ColdStartLoadResult{ModelID: requestedModel}, &router.ColdStartError{
+			Code: "local_node_revoked", Message: fmt.Sprintf("sidecar node %q is revoked", sidecarNodeID),
+			Status: http.StatusServiceUnavailable, Err: router.ErrColdStartFailed,
+			Remediation: []string{"mesh approve " + sidecarNodeID + " --tags local,approved," + kind},
+		}
+	}
+
+	// Resolve sidecar model, runtime, port, and pinning policy from PlanSidecars
+	// (honoring manual overrides and pin_image / pin_sidecars defaults).
+	var chosenSpec catalog.SidecarSpec
+	var chosenRT string
+	var chosenPort int
+	var pinned bool
+	if requestedModel != "" {
+		if sp, ok := catalog.LookupSidecar(requestedModel); ok {
+			chosenSpec = sp
+		}
+	}
+	plan := catalog.PlanSidecars([]node.Node{n}, scCfg, pol.Overrides)
+	for _, pl := range plan.Placements {
+		if pl.Kind != kind {
+			continue
+		}
+		if chosenSpec.ID == "" || strings.EqualFold(pl.ModelID, chosenSpec.ID) {
+			if sp, ok := catalog.LookupSidecar(pl.ModelID); ok {
+				chosenSpec = sp
+			}
+			chosenRT = pl.Runtime
+			chosenPort = pl.DefaultPort
+			pinned = pl.Pinned
+			break
+		}
+	}
+	if chosenSpec.ID == "" {
+		return router.ColdStartLoadResult{ModelID: requestedModel}, &router.ColdStartError{
+			Code: "sidecar_unavailable", Message: fmt.Sprintf("no %s sidecar model fits local node %q", kind, n.ID),
+			Status: http.StatusServiceUnavailable, Err: router.ErrColdStartVRAMBudget,
+			Remediation: []string{"mesh sidecars plan --json", "mesh doctor --json"},
+		}
+	}
+	if ov, ok := pol.ModelOverrideFor(chosenSpec.ID); ok {
+		if strings.EqualFold(strings.TrimSpace(ov.Strategy), "disabled") {
+			return router.ColdStartLoadResult{ModelID: chosenSpec.ID}, &router.ColdStartError{
+				Code: "model_disabled", Message: fmt.Sprintf("sidecar model %q is disabled by policy override", chosenSpec.ID),
+				Status: http.StatusForbidden, Err: router.ErrColdStartDisabled,
+				Remediation: []string{"mesh override list --json"},
+			}
+		}
+		if ov.Runtime != "" {
+			chosenRT = ov.Runtime
+		}
+		if ov.Pinned {
+			pinned = true
+		}
+	}
+	if chosenRT == "" {
+		chosenRT = chosenSpec.PreferredEngine
+	}
+	if chosenPort <= 0 {
+		chosenPort = chosenSpec.DefaultPort
+	}
+	if chosenPort < 1024 || chosenPort > 65535 {
+		chosenPort = 18500
+	}
+
+	// If already running under Supervisor, ensure the sidecar node record exists and return.
+	for _, mp := range l.Supervisor.Status().Processes {
+		if strings.EqualFold(mp.ModelID, chosenSpec.ID) && mp.State == "running" {
+			l.registerLocalSidecarNode(sidecarNodeID, kind, chosenSpec.ID, chosenRT, mp.Address, n.Hardware)
+			return router.ColdStartLoadResult{
+				ModelID: chosenSpec.ID, Loaded: true, AlreadyLoaded: true,
+				Message: "sidecar already running locally",
+			}, nil
+		}
+	}
+
+	prio := "p2"
+	if pinned {
+		prio = "p0"
+	}
+	if ov, ok := pol.ModelOverrideFor(chosenSpec.ID); ok && strings.TrimSpace(ov.Priority) != "" {
+		prio = strings.TrimSpace(ov.Priority)
+	}
+
+	host := "127.0.0.1"
+	spec := runtime.LaunchSpec{
+		ModelID:           chosenSpec.ID,
+		Runtime:           chosenRT,
+		Strategy:          "single",
+		Host:              host,
+		Port:              chosenPort,
+		EstimatedMemoryGB: chosenSpec.RequiredMemGB,
+		EstimatedVRAMGB:   chosenSpec.RequiredMemGB,
+		EstimatedRAMGB:    chosenSpec.RequiredMemGB,
+		Pinned:            pinned,
+		Priority:          prio,
+	}
+	mp, _, eerr := l.Supervisor.EnsureModel(ctx, spec)
+	if eerr != nil {
+		return router.ColdStartLoadResult{ModelID: chosenSpec.ID}, &router.ColdStartError{
+			Code: "engine_launch_failed", Message: fmt.Sprintf("failed to launch %s sidecar %q: %v", chosenRT, chosenSpec.ID, eerr),
+			Status: http.StatusServiceUnavailable, Err: router.ErrColdStartFailed,
+			Remediation: []string{"ensure the sidecar runtime binary is installed or run it locally", "mesh sidecars status --json"},
+		}
+	}
+
+	addr := fmt.Sprintf("%s:%d", host, chosenPort)
+	probe := l.Probe
+	if probe == nil {
+		probe = probeLocalEngineReady
+	}
+	waitDur := l.LoadTimeout
+	if waitDur <= 0 {
+		waitDur = 120 * time.Second
+	}
+	deadline := time.NewTimer(waitDur)
+	defer deadline.Stop()
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if probe(ctx, addr) {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return router.ColdStartLoadResult{ModelID: chosenSpec.ID}, &router.ColdStartError{
+				Code: "cold_start_timeout", Message: fmt.Sprintf("sidecar %q did not become ready before request deadline", chosenSpec.ID),
+				Status: http.StatusServiceUnavailable, Retryable: true, Err: router.ErrColdStartTimeout,
+				Remediation: []string{"mesh sidecars status --json"},
+			}
+		case <-deadline.C:
+			return router.ColdStartLoadResult{ModelID: chosenSpec.ID}, &router.ColdStartError{
+				Code: "cold_start_timeout", Message: fmt.Sprintf("sidecar %q did not become ready within %s", chosenSpec.ID, waitDur),
+				Status: http.StatusServiceUnavailable, Retryable: true, Err: router.ErrColdStartTimeout,
+				Remediation: []string{"mesh sidecars status --json"},
+			}
+		case <-tick.C:
+		}
+	}
+
+	l.registerLocalSidecarNode(sidecarNodeID, kind, chosenSpec.ID, chosenRT, mp.Address, n.Hardware)
+	return router.ColdStartLoadResult{
+		ModelID: chosenSpec.ID, Loaded: true,
+		Message: fmt.Sprintf("%s sidecar loaded on demand", kind),
+	}, nil
+}
+
+func (l *daemonColdStartLoader) registerLocalSidecarNode(sidecarNodeID, kind, modelID, rt, addrURL string, hw node.Hardware) {
+	addr := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(addrURL), "http://"), "https://")
+	if addr == "" {
+		return
+	}
+	update := func() error {
+		if cur, ok := l.Manager.Get(sidecarNodeID); ok {
+			if cur.State == node.StateQuarantined && strings.EqualFold(strings.TrimSpace(cur.QuarantineReason), "revoked") {
+				return nil
+			}
+			cur.Address = addr
+			cur.Runtimes = mergeUniqueStrings(cur.Runtimes, []string{rt})
+			cur.LoadedModels = mergeUniqueStrings(cur.LoadedModels, []string{modelID})
+			_, _ = l.Manager.Enroll(cur)
+			if cur.State != node.StateApproved {
+				_, _ = l.Manager.Approve(sidecarNodeID, []string{"local", "approved", kind})
+			}
+			_ = l.Manager.SetLoadedModels(sidecarNodeID, cur.LoadedModels)
+			return nil
+		}
+		_, err := l.Manager.Enroll(node.Node{
+			ID:           sidecarNodeID,
+			Name:         sidecarNodeID,
+			Address:      addr,
+			Role:         "sidecar",
+			Hardware:     hw,
+			Runtimes:     []string{rt},
+			LoadedModels: []string{modelID},
+		})
+		if err != nil {
+			return err
+		}
+		_, err = l.Manager.Approve(sidecarNodeID, []string{"local", "approved", kind})
+		return err
+	}
+	if l.Store != nil {
+		_ = l.Store.mutate(l.Manager, update)
+	} else {
+		_ = update()
+	}
 }

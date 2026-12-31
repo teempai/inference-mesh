@@ -82,14 +82,32 @@
     "auto_approve_local_self": true,
     "allow_battery_nodes_for_sharding": false,
     "bind_managed_engines_loopback_only": true,
-    "allowed_managed_runtimes": ["llama-server", "rpc-server", "vllm-mlx", "mlx-lm", "exo", "ollama", "vllm", "sglang"],
+    "allowed_managed_runtimes": [
+      "llama-server",
+      "rpc-server",
+      "vllm-mlx",
+      "mlx-lm",
+      "exo",
+      "ollama",
+      "vllm",
+      "sglang",
+      "kokoro-fastapi",
+      "speaches",
+      "whisper-server",
+      "mlx-audio",
+      "flux-server",
+      "mflux",
+      "sd-server"
+    ],
     "max_managed_processes": 4
   },
   "sidecars": {
     "enabled": false,
     "tts": false,
     "stt": false,
-    "image": false
+    "image": false,
+    "pin_sidecars": true,
+    "pin_image": false
   },
   "overrides": {
     "models": {},

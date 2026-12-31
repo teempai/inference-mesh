@@ -82,6 +82,17 @@ func BuiltinSidecars() []SidecarSpec {
 	}
 }
 
+// LookupSidecar finds a built-in sidecar model specification by ID.
+func LookupSidecar(modelID string) (SidecarSpec, bool) {
+	id := strings.TrimSpace(modelID)
+	for _, s := range BuiltinSidecars() {
+		if strings.EqualFold(s.ID, id) {
+			return s, true
+		}
+	}
+	return SidecarSpec{}, false
+}
+
 // SidecarPlacement records the automatically computed (or manually overridden)
 // single-node placement for one enabled sidecar modality.
 type SidecarPlacement struct {
@@ -202,10 +213,14 @@ func PlanSidecars(nodes []node.Node, cfg policy.SidecarsConfig, overrides *polic
 							if mo.Runtime != "" {
 								rt = mo.Runtime
 							}
+							defaultPinned := cfg.PinSidecarsEnabled()
+							if kind == SidecarImage {
+								defaultPinned = cfg.PinImageEnabled()
+							}
 							plan.Placements = append(plan.Placements, SidecarPlacement{
 								Kind: kind, ModelID: spec.ID, Endpoint: spec.Endpoint,
 								NodeID: n.ID, Runtime: rt, DefaultPort: spec.DefaultPort,
-								Strategy: "single", Pinned: mo.Pinned || cfg.PinSidecarsEnabled(),
+								Strategy: "single", Pinned: mo.Pinned || defaultPinned,
 								MemoryGB: spec.RequiredMemGB, DiskGB: spec.DiskGB,
 								Reason: "placed via manual policy override", Overridden: true,
 							})
@@ -254,10 +269,14 @@ func PlanSidecars(nodes []node.Node, cfg policy.SidecarsConfig, overrides *polic
 				if (kind == SidecarTTS || kind == SidecarSTT) && len(eligible) > 1 && chosen.ID != largestMemID {
 					reason += "; preserves primary LLM node headroom"
 				}
+				pinned := cfg.PinSidecarsEnabled()
+				if kind == SidecarImage {
+					pinned = cfg.PinImageEnabled()
+				}
 				plan.Placements = append(plan.Placements, SidecarPlacement{
 					Kind: kind, ModelID: spec.ID, Endpoint: spec.Endpoint,
 					NodeID: chosen.ID, Runtime: rt, DefaultPort: spec.DefaultPort,
-					Strategy: "single", Pinned: cfg.PinSidecarsEnabled(),
+					Strategy: "single", Pinned: pinned,
 					MemoryGB: spec.RequiredMemGB, DiskGB: spec.DiskGB,
 					Reason: reason,
 				})

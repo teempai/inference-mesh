@@ -192,12 +192,14 @@ func mcpTools() []mcpTool {
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"action": map[string]any{"type": "string", "enum": []string{"status", "plan", "enable", "disable"}},
-					"tts":    map[string]any{"type": "boolean"},
-					"stt":    map[string]any{"type": "boolean"},
-					"image":  map[string]any{"type": "boolean"},
-					"all":    map[string]any{"type": "boolean"},
-					"apply":  map[string]any{"type": "boolean"},
+					"action":    map[string]any{"type": "string", "enum": []string{"status", "plan", "enable", "disable"}},
+					"tts":       map[string]any{"type": "boolean"},
+					"stt":       map[string]any{"type": "boolean"},
+					"image":     map[string]any{"type": "boolean"},
+					"all":       map[string]any{"type": "boolean"},
+					"pin_image": map[string]any{"type": "boolean"},
+					"no_pin":    map[string]any{"type": "boolean"},
+					"apply":     map[string]any{"type": "boolean"},
 				},
 				"required": []string{"action"},
 			},
@@ -618,6 +620,12 @@ func invokeMCPTool(ctx context.Context, name string, args map[string]any, stream
 			if boolArg(args, flag) {
 				rawArgs = append(rawArgs, "--"+flag)
 			}
+		}
+		if boolArg(args, "pin_image") {
+			rawArgs = append(rawArgs, "--pin-image")
+		}
+		if boolArg(args, "no_pin") {
+			rawArgs = append(rawArgs, "--no-pin")
 		}
 		j := false
 		_, data, derr := dispatch(ctx, "sidecars", rawArgs, streams, &j)
