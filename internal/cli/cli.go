@@ -18,7 +18,7 @@ import (
 )
 
 // Version is the inference-mesh build version.
-const Version = "0.5.1"
+const Version = "0.5.2"
 
 // Exit codes (stable agent contract).
 const (

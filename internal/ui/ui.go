@@ -13,15 +13,16 @@ import (
 
 // Data is the dashboard snapshot rendered by the UI.
 type Data struct {
-	SchemaVersion int            `json:"schema_version"`
-	Version       string         `json:"version"`
-	LocalOnly     bool           `json:"local_only"`
-	GeneratedAt   time.Time      `json:"generated_at"`
-	Nodes         []NodeCard     `json:"nodes"`
-	Runnable      []ModelCard    `json:"runnable"`
-	Placements    []PlacementRow `json:"placements"`
-	ActiveLoads   []LoadProgress `json:"active_loads,omitempty"`
-	Metrics       MetricsCard    `json:"metrics"`
+	SchemaVersion      int            `json:"schema_version"`
+	Version            string         `json:"version"`
+	LocalOnly          bool           `json:"local_only"`
+	ClientAuthRequired bool           `json:"client_auth_required,omitempty"`
+	GeneratedAt        time.Time      `json:"generated_at"`
+	Nodes              []NodeCard     `json:"nodes"`
+	Runnable           []ModelCard    `json:"runnable"`
+	Placements         []PlacementRow `json:"placements"`
+	ActiveLoads        []LoadProgress `json:"active_loads,omitempty"`
+	Metrics            MetricsCard    `json:"metrics"`
 	// Leader and cluster view for zero-SPOF visibility.
 	MeshName       string `json:"mesh_name"`
 	Leader         string `json:"leader"`
@@ -219,7 +220,7 @@ footer { padding: 16px 24px; color: #7d90b3; font-size: 12px; }
 .conv-item.active { border-color: #3156a8; background: #182544; }
 .chat-box { display: flex; flex-direction: column; gap: 10px; min-height: 0; min-width: 0; }
 .chat-toolbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-select, input[type=text], textarea, button.primary { background: #0f172b; color: #e6edf7; border: 1px solid #263659; border-radius: 8px; padding: 8px 10px; font: inherit; font-size: 13px; }
+select, input[type=text], input[type=password], textarea, button.primary { background: #0f172b; color: #e6edf7; border: 1px solid #263659; border-radius: 8px; padding: 8px 10px; font: inherit; font-size: 13px; }
 button.primary { background: #2453b8; border-color: #3c6fe0; cursor: pointer; }
 button.secondary { background: #131e38; color: #d5e1f6; border: 1px solid #263659; border-radius: 8px; padding: 8px 10px; cursor: pointer; font-size: 13px; }
 button:disabled { opacity: .55; cursor: not-allowed; }
@@ -270,9 +271,10 @@ button:disabled { opacity: .55; cursor: not-allowed; }
   <div id="panel-chat" class="panel">
     <div class="chat-layout">
       <aside class="card conv-list">
-        <h2>Conversations <span class="pill">localStorage</span></h2>
+        <h2>Conversations <span class="pill" id="storage-pill">localStorage</span></h2>
         <button class="primary" id="new-chat" type="button">New conversation</button>
         <div id="conversations"></div>
+        <label class="status" style="display:flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" id="ephemeral-mode"> Ephemeral session (don't save)</label>
         <div class="status" id="chat-status">Ready · history stays in this browser</div>
       </aside>
       <section class="card chat-box">
@@ -281,6 +283,7 @@ button:disabled { opacity: .55; cursor: not-allowed; }
           <select id="model-select"><option value="auto">auto</option></select>
           <label class="status" for="cap-select">Capability</label>
           <select id="cap-select"><option value="auto">auto</option></select>
+          <input type="password" id="client-key" placeholder="Client API key (session only)" autocomplete="off" style="display:none;min-width:190px">
           <button class="secondary" id="clear-chat" type="button">Clear stored chat</button>
         </div>
         <div class="messages" id="messages"></div>
@@ -361,13 +364,31 @@ async function refresh() {
     }).join('');
     $('placements').innerHTML = (d.placements || []).map(p =>
       '<tr><td>' + esc(p.model_id) + '</td><td>' + esc(p.strategy) + '</td><td>' + esc((p.nodes || []).join(', ')) + '</td><td>' + esc(p.primary_node) + '</td></tr>').join('');
+    if (d.client_auth_required) {
+      $('client-key').style.display = 'inline-block';
+    }
   } catch (e) { /* local daemon unavailable during leader failover; retry on next interval */ }
 }
 
-// ---------- Stateless built-in chat (localStorage only) ----------
+// ---------- Stateless built-in chat (localStorage or ephemeral in-memory; API key in sessionStorage only) ----------
 const CHAT_STORAGE_NAME = 'inference-mesh-conversations-v1';
+const SESSION_KEY_STORAGE = 'inference-mesh-client-key-session';
+let ephemeralMode = false;
 let store = { conversations: [], activeId: null };
+function getClientKey() {
+  try { return (sessionStorage.getItem(SESSION_KEY_STORAGE) || '').trim(); } catch (e) { return ''; }
+}
+function authHeaders(extra) {
+  const h = Object.assign({}, extra || {});
+  const k = getClientKey();
+  if (k) h['Authorization'] = 'Bearer ' + k;
+  return h;
+}
 function loadStore() {
+  if (ephemeralMode) {
+    if (!store.conversations.length) newConversation();
+    return;
+  }
   try {
     const raw = localStorage.getItem(CHAT_STORAGE_NAME);
     if (raw) {
@@ -379,6 +400,7 @@ function loadStore() {
   if (!store.activeId || !store.conversations.find(c => c.id === store.activeId)) store.activeId = store.conversations[0].id;
 }
 function saveStore() {
+  if (ephemeralMode) return;
   try { localStorage.setItem(CHAT_STORAGE_NAME, JSON.stringify(store)); } catch (e) { /* storage disabled */ }
 }
 function activeConversation() {
@@ -414,7 +436,12 @@ function persistAndRender() { saveStore(); renderConversations(); renderMessages
 
 async function loadModels() {
   try {
-    const res = await fetch('/v1/models', {cache: 'no-store'});
+    const res = await fetch('/v1/models', {cache: 'no-store', headers: authHeaders()});
+    if (res.status === 401) {
+      $('client-key').style.display = 'inline-block';
+      $('chat-status').textContent = 'Client API key required (paste key from cluster.json or MESH_CLIENT_KEYS)';
+      return;
+    }
     const data = await res.json();
     const select = $('model-select');
     const seen = new Set();
@@ -438,7 +465,7 @@ async function loadModels() {
     const capSelect = $('cap-select');
     capSelect.innerHTML = '<option value="auto">auto</option>';
     try {
-      const cres = await fetch('/v1/capabilities', {cache: 'no-store'});
+      const cres = await fetch('/v1/capabilities', {cache: 'no-store', headers: authHeaders()});
       const cdata = await cres.json();
       (cdata.data || []).forEach(c => {
         if (!c || !c.name || !c.available) return;
@@ -464,7 +491,7 @@ async function streamChat(conv, requestPayload, capability, assistantMsg, onDelt
     const controller = new AbortController();
     try {
       $('chat-status').textContent = attempt === 0 ? 'Streaming…' : 'Reconnecting across leader failover (attempt ' + (attempt + 1) + ')…';
-      const headers = {'Content-Type': 'application/json', 'Accept': 'text/event-stream'};
+      const headers = authHeaders({'Content-Type': 'application/json', 'Accept': 'text/event-stream'});
       if (capability && capability !== 'auto') headers['X-QoS-Capability'] = capability;
       const res = await fetch('/v1/chat/completions', {
         method: 'POST',
@@ -474,6 +501,10 @@ async function streamChat(conv, requestPayload, capability, assistantMsg, onDelt
         cache: 'no-store'
       });
       if (!res.ok) {
+        if (res.status === 401) {
+          $('client-key').style.display = 'inline-block';
+          throw new Error('401 Unauthorized — enter client API key from cluster.json or MESH_CLIENT_KEYS');
+        }
         if (res.status >= 500 && !receivedToken) throw new Error('HTTP ' + res.status);
         const txt = await res.text();
         throw new Error(txt || ('HTTP ' + res.status));
@@ -567,6 +598,30 @@ $('clear-chat').addEventListener('click', () => {
   store = { conversations: [], activeId: null };
   loadStore();
   persistAndRender();
+});
+$('ephemeral-mode').addEventListener('change', (e) => {
+  ephemeralMode = !!e.target.checked;
+  $('storage-pill').textContent = ephemeralMode ? 'ephemeral' : 'localStorage';
+  $('chat-status').textContent = ephemeralMode ? 'Ephemeral session · messages stay in memory only' : 'Ready · history stays in this browser';
+  if (ephemeralMode) {
+    store = { conversations: [], activeId: null };
+    newConversation();
+    renderConversations();
+    renderMessages();
+  } else {
+    loadStore();
+    renderConversations();
+    renderMessages();
+  }
+});
+$('client-key').value = getClientKey();
+$('client-key').addEventListener('change', (e) => {
+  const v = (e.target.value || '').trim();
+  try {
+    if (v) sessionStorage.setItem(SESSION_KEY_STORAGE, v);
+    else sessionStorage.removeItem(SESSION_KEY_STORAGE);
+  } catch (err) {}
+  loadModels();
 });
 
 loadStore();

@@ -4,6 +4,9 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,6 +28,10 @@ import (
 // structural validation (such as missing the GGUF magic header) or exceeds its
 // allowed disk budget.
 var ErrInvalidArtifact = errors.New("downloaded model artifact failed validation")
+
+// ErrChecksumMismatch is returned when a downloaded model artifact does not
+// match its pinned SHA-256 digest or expected byte size.
+var ErrChecksumMismatch = errors.New("downloaded model artifact SHA-256 checksum mismatch")
 
 // PullProgress describes live download/load progress for a model, surfaced in
 // /ui/data.json and /v1/introspect.
@@ -305,7 +312,14 @@ func downloadGGUFFile(ctx context.Context, art ResolvedArtifactPath, opts Downlo
 	if baseURL == "" {
 		baseURL = "https://huggingface.co"
 	}
-	dlURL := fmt.Sprintf("%s/%s/resolve/main/%s", baseURL, art.Repo, art.File)
+	rev := strings.TrimSpace(art.Revision)
+	if rev == "" {
+		rev = "main"
+	}
+	if strings.Contains(rev, "..") || strings.ContainsAny(rev, `/\`) {
+		return fmt.Errorf("%w: unsafe GGUF revision %q", ErrInvalidArtifact, rev)
+	}
+	dlURL := fmt.Sprintf("%s/%s/resolve/%s/%s", baseURL, art.Repo, rev, art.File)
 
 	partPath := art.LocalPath + ".part"
 	client := opts.HTTPClient
@@ -327,7 +341,7 @@ func downloadGGUFFile(ctx context.Context, art ResolvedArtifactPath, opts Downlo
 		if err != nil {
 			return err
 		}
-		req.Header.Set("User-Agent", "inference-mesh/0.5.0")
+		req.Header.Set("User-Agent", "inference-mesh/0.5.2")
 		if existing > 0 {
 			req.Header.Set("Range", fmt.Sprintf("bytes=%d-", existing))
 		}
@@ -429,10 +443,17 @@ func downloadGGUFFile(ctx context.Context, art ResolvedArtifactPath, opts Downlo
 			return err
 		}
 
-		// Verify GGUF magic header ("GGUF") before atomically committing the file.
+		// Verify GGUF magic header ("GGUF") and pinned SHA-256/size (covering
+		// both fresh and resumed downloads) before atomically committing.
 		if err := verifyGGUFMagic(partPath); err != nil {
 			_ = os.Remove(partPath)
 			return err
+		}
+		if art.ExpectedBytes > 0 || strings.TrimSpace(art.SHA256) != "" {
+			if err := verifyFileDigest(partPath, art.SHA256, art.ExpectedBytes); err != nil {
+				_ = os.Remove(partPath)
+				return err
+			}
 		}
 		if err := os.Rename(partPath, art.LocalPath); err != nil {
 			return err
@@ -441,6 +462,34 @@ func downloadGGUFFile(ctx context.Context, art ResolvedArtifactPath, opts Downlo
 		return nil
 	}
 	return fmt.Errorf("download %s failed after resume retry", art.File)
+}
+
+func verifyFileDigest(path, expectedSHA256 string, expectedBytes int64) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if expectedBytes > 0 {
+		if st, serr := f.Stat(); serr != nil {
+			return serr
+		} else if st.Size() != expectedBytes {
+			return fmt.Errorf("%w: size mismatch (got %d bytes, expected %d bytes)", ErrChecksumMismatch, st.Size(), expectedBytes)
+		}
+	}
+	want := strings.ToLower(strings.TrimSpace(expectedSHA256))
+	if want == "" {
+		return nil
+	}
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return err
+	}
+	got := hex.EncodeToString(h.Sum(nil))
+	if subtle.ConstantTimeCompare([]byte(got), []byte(want)) != 1 {
+		return fmt.Errorf("%w: got sha256=%s, expected %s", ErrChecksumMismatch, got, want)
+	}
+	return nil
 }
 
 func verifyGGUFMagic(path string) error {

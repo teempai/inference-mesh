@@ -23,6 +23,7 @@ const pairTokenPrefix = "meshpair1_"
 type PairToken struct {
 	Version       int    `json:"v"`
 	ClusterKey    string `json:"k"`
+	ClientKey     string `json:"ck,omitempty"`
 	PeerID        string `json:"p"`
 	PeerEndpoint  string `json:"e"`
 	MeshName      string `json:"m,omitempty"`
@@ -126,6 +127,7 @@ func DecodePairToken(raw string, now time.Time) (PairToken, error) {
 type ClusterConfig struct {
 	NodeID            string            `json:"node_id,omitempty"`
 	ClusterKey        string            `json:"cluster_key,omitempty"`
+	ClientKey         string            `json:"client_key,omitempty"`
 	AdvertiseEndpoint string            `json:"advertise_endpoint,omitempty"`
 	MeshName          string            `json:"mesh_name,omitempty"`
 	CAFingerprint     string            `json:"ca_fp,omitempty"`

@@ -26,16 +26,18 @@ Devices can join, sleep, reboot, or leave at any time. The cluster continuously 
 ### One-Line Install (macOS, Linux, Windows)
 
 ```bash
-# macOS / Linux (downloads verified release binary or builds via Go)
-curl -fsSL https://raw.githubusercontent.com/teempai/inference-mesh/main/scripts/install.sh | sh
+# macOS / Linux — latest release (verified SHA-256)
+curl -fsSL https://raw.githubusercontent.com/teempai/inference-mesh/v0.5.2/scripts/install.sh | MESH_VERSION=v0.5.2 sh
 ```
 
 ```powershell
-# Windows (PowerShell)
-irm https://raw.githubusercontent.com/teempai/inference-mesh/main/scripts/install.ps1 | iex
+# Windows (PowerShell) — pinned release (verified SHA-256)
+$env:MESH_VERSION="v0.5.2"; irm https://raw.githubusercontent.com/teempai/inference-mesh/v0.5.2/scripts/install.ps1 | iex
 ```
 
-Or build directly from source (**Go 1.23+**, zero external dependencies):
+*(Release binaries also publish GitHub build-provenance attestations—verify offline with `gh attestation verify ./mesh -R teempai/inference-mesh` or `sha256sum -c SHA256SUMS.txt`. Pass `MESH_ALLOW_GO_FALLBACK=1` to explicitly build via `go install` when no prebuilt binary exists.)*
+
+Or build directly from source (**Go 1.26+**, zero external dependencies):
 
 ```bash
 git clone https://github.com/teempai/inference-mesh.git
@@ -74,16 +76,16 @@ On the second machine (Mac, Linux, or Windows):
 ./mesh up
 ```
 
-`mesh up` automatically binds to the private LAN/Tailscale address saved during pairing (so you don't have to pass `--listen` or risk binding `0.0.0.0` on public Wi-Fi). If a host firewall blocks inbound port `4000`, `mesh pair` and `mesh join --token` print the exact firewall command for your OS.
+`mesh up` automatically binds to the private LAN/Tailscale address saved during pairing (so you don't have to pass `--listen` or risk binding `0.0.0.0` on public Wi-Fi). For non-loopback binds, `mesh pair` auto-generates a client API key in `0600` `cluster.json` (replicated to joined peers) and requires it on `/v1/*` by default—pass `--allow-unauthenticated-lan` (or set `safety.require_client_auth_on_lan: false`) only on trusted home LANs where you want open access. If a host firewall blocks inbound port `4000`, `mesh pair` and `mesh join --token` print the exact source-scoped firewall command for your OS.
 
 ### Recommended Frontend: Open WebUI via Tailscale (Desktop & Mobile)
 
-`inference-mesh` includes a zero-dependency built-in `/ui` for fleet monitoring and quick fallback chat, but for everyday use across desktop and mobile we recommend pairing it with **[Open WebUI](https://github.com/open-webui/open-webui)** over **[Tailscale](https://tailscale.com)** so your whole cluster is privately reachable from anywhere without opening public ports:
+`inference-mesh` includes a zero-dependency built-in `/ui` for fleet monitoring and quick fallback chat (with `sessionStorage`-only API key auth and an optional ephemeral chat mode), but for everyday use across desktop and mobile we recommend pairing it with **[Open WebUI](https://github.com/open-webui/open-webui)** over **[Tailscale](https://tailscale.com)** so your whole cluster is privately reachable from anywhere without opening public ports:
 
 1. **Connect Open WebUI (Desktop / Home Server) to `inference-mesh`:**
    - Open **Admin Panel → Settings → Connections → OpenAI API**.
-   - Add your mesh gateway URL: `http://127.0.0.1:4000/v1` (if Open WebUI runs on the same host) or `https://<tailscale-ip>:4000/v1` / `http://mesh.local:4000/v1` (across machines).
-   - Set your API key (matching `MESH_CLIENT_KEYS`, or any non-empty placeholder if client keys are unset) and click **Verify**. All runnable models (plus `auto`, `fast`, `reasoning`, `code`) appear automatically.
+   - Add your mesh gateway URL: `http://127.0.0.1:4000/v1` (single-host loopback) or `https://<tailscale-ip>:4000/v1` / `https://mesh.local:4000/v1` (paired HTTPS cluster; trust `tls/ca.crt` from your mesh state directory on clients).
+   - Set your API key to the auto-generated `client_key` from `mesh pair` / `cluster.json` (or `MESH_CLIENT_KEYS`) and click **Verify**. All runnable models (plus `auto`, `fast`, `reasoning`, `code`) appear automatically.
    - *(Optional)* If you enable sidecars below, point **Settings → Audio** (TTS/STT) and **Settings → Images** to the **same** `/v1` OpenAI base URL.
 2. **Use from Mobile (iOS & Android) via Tailscale:**
    - Install **Tailscale** on your phone and sign into the same tailnet.
@@ -134,7 +136,7 @@ If you prefer not to rely on automatic discovery, you can always register any lo
 
 All CLI commands support `--json` and `--help`.
 
-- `mesh up [--listen host:port] [--policy path] [--state path] [--auto] [--no-auto] [--mock]` — Start the local gateway, automatic engine discovery, peer sync, `:5353` mDNS responder, and `/ui` (`--auto` enables plug-and-play cold-start load/pull & shard reconciliation)
+- `mesh up [--listen host:port] [--policy path] [--state path] [--auto] [--no-auto] [--allow-unauthenticated-lan] [--mock]` — Start the local gateway, automatic engine discovery, peer sync, `:5353` mDNS responder, and `/ui` (`--auto` enables plug-and-play cold-start load/pull & shard reconciliation)
 - `mesh pair [--advertise URL] [--ttl 10m] [--insecure-plaintext]` — Generate a 1-command mTLS-by-default pairing token to add another machine
 - `mesh join --token <token> [--no-auto]` — Pair this machine to an existing cluster in one command (auto-enrolling a CA-signed mTLS cert via CSR)
 - `mesh sidecars <status|plan|enable|disable> [--tts|--stt|--image|--all] [--pin-image] [--no-pin] [--apply]` — Enable and auto-configure optional local TTS, STT, and ImageGen sidecars
@@ -164,7 +166,7 @@ All CLI commands support `--json` and `--help`.
 | `MESH_MESH_NAME` | Shared mDNS name (default `mesh.local`) |
 | `MESH_STATE` / `MESH_POLICY` | Paths to persisted cluster state and policy JSON |
 
-## Project Status (`v0.5.1`)
+## Project Status (`v0.5.2`)
 
 `inference-mesh` is a complete, zero-external-dependency, self-healing local distributed inference stack tested live across macOS, Linux, and Windows:
 

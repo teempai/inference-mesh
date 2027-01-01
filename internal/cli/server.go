@@ -30,16 +30,17 @@ import (
 )
 
 type daemonServer struct {
-	addr       string
-	tlsEnabled bool
-	httpServer *http.Server
-	mockServer *http.Server
-	store      *stateStore
-	cluster    *cluster.Cluster
-	supervisor *runtime.Supervisor
-	mdns       *cluster.MDNSResponder
-	rpcProxy   *runtime.AuthenticatedRPCProxy
-	mgr        *node.Manager
+	addr               string
+	tlsEnabled         bool
+	clientAuthRequired bool
+	httpServer         *http.Server
+	mockServer         *http.Server
+	store              *stateStore
+	cluster            *cluster.Cluster
+	supervisor         *runtime.Supervisor
+	mdns               *cluster.MDNSResponder
+	rpcProxy           *runtime.AuthenticatedRPCProxy
+	mgr                *node.Manager
 
 	cancel       context.CancelFunc
 	wg           sync.WaitGroup
@@ -260,17 +261,18 @@ func loadRouterPolicy(path string) (*router.Policy, error) {
 // and catalog engine on every request, keeping /v1/models, /v1/capabilities
 // and /v1/catalog/runnable accurate as nodes join, drain, or leave.
 type dynamicProvider struct {
-	mgr        *node.Manager
-	engine     *catalog.Engine
-	pol        *policy.Policy
-	mock       bool
-	mockAddr   string
-	gatewayURL string
-	store      *stateStore
-	cluster    *cluster.Cluster
-	routerSrv  *router.Server
-	progress   *catalog.PullProgressTracker
-	sup        *runtime.Supervisor
+	mgr                *node.Manager
+	engine             *catalog.Engine
+	pol                *policy.Policy
+	mock               bool
+	mockAddr           string
+	gatewayURL         string
+	store              *stateStore
+	cluster            *cluster.Cluster
+	routerSrv          *router.Server
+	progress           *catalog.PullProgressTracker
+	sup                *runtime.Supervisor
+	clientAuthRequired bool
 }
 
 func newDynamicProvider(mgr *node.Manager, pol *policy.Policy, mock bool) *dynamicProvider {
@@ -470,7 +472,7 @@ func (p *dynamicProvider) DashboardData() ui.Data {
 		gw = "http://127.0.0.1:4000/v1"
 	}
 	data := ui.Data{
-		SchemaVersion: 1, Version: Version, LocalOnly: true, GeneratedAt: now,
+		SchemaVersion: 1, Version: Version, LocalOnly: true, ClientAuthRequired: p.clientAuthRequired, GeneratedAt: now,
 		Nodes:    make([]ui.NodeCard, 0, len(snap.Nodes)),
 		MeshName: cluster.DefaultMeshName, Leader: "", GatewayURL: gw,
 	}
@@ -585,14 +587,26 @@ func clientKeysFromEnv() []string {
 	return splitCSV(raw)
 }
 
+func isLoopbackBindHost(host string) bool {
+	h := strings.TrimSpace(strings.Trim(host, "[]"))
+	if h == "" || strings.EqualFold(h, "localhost") {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		return ip.IsLoopback()
+	}
+	return false
+}
+
 type daemonOptions struct {
-	nodeID            string
-	advertiseEndpoint string
-	meshName          string
-	clusterPeers      string
-	serviceHook       string
-	autoDiscover      bool
-	plugAndPlay       bool
+	nodeID                  string
+	advertiseEndpoint       string
+	meshName                string
+	clusterPeers            string
+	serviceHook             string
+	autoDiscover            bool
+	plugAndPlay             bool
+	allowUnauthenticatedLAN bool
 }
 
 func startDaemon(ctx context.Context, listen, statePath, polPath string, mgr *node.Manager, pol *policy.Policy, rpol *router.Policy, mock bool) (*daemonServer, error) {
@@ -879,13 +893,32 @@ func startDaemonWithOptions(ctx context.Context, listen, statePath, polPath stri
 			Progress: progress, OllamaURL: os.Getenv("MESH_OLLAMA_URL"),
 		}
 	}
+	clientKeys := clientKeysFromEnv()
+	if !isLoopbackBindHost(host) && len(clientKeys) == 0 && !opts.allowUnauthenticatedLAN && (pol == nil || pol.EffectiveSafety().RequireClientAuthOnLANEnabled()) {
+		ck := strings.TrimSpace(persistedClusterCfg.ClientKey)
+		if ck == "" {
+			if generated, gerr := discovery.GenerateClusterKey(); gerr == nil {
+				ck = generated
+				persistedClusterCfg.ClientKey = ck
+				if persistedClusterCfg.NodeID == "" {
+					persistedClusterCfg.NodeID = nodeID
+				}
+				_ = discovery.SaveClusterConfig(clusterCfgPath, persistedClusterCfg)
+			}
+		}
+		if ck != "" {
+			clientKeys = []string{ck}
+		}
+	}
+	provider.clientAuthRequired = len(clientKeys) > 0
+	ds.clientAuthRequired = len(clientKeys) > 0
 	rs, err := router.NewServer(router.Config{
 		Policy:           rpol,
 		PolicyPath:       polPath,
 		Provider:         provider,
 		Admin:            &adminAdapter{mgr: mgr, store: store},
 		AdminKey:         os.Getenv("MESH_ADMIN_KEY"),
-		ClientKeys:       clientKeysFromEnv(),
+		ClientKeys:       clientKeys,
 		Version:          Version,
 		ClusterStatus:    cl.Status,
 		GatewayURL:       scheme + "://" + addr + "/v1",

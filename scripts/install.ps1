@@ -40,12 +40,12 @@ try {
         }
         Copy-Item -Force $BinPath (Join-Path $InstallDir "mesh.exe")
         Write-Host "Installed $(Join-Path $InstallDir 'mesh.exe') (verified SHA-256)."
-    } elseif (Get-Command go -ErrorAction SilentlyContinue) {
-        Write-Host "Prebuilt release not available yet; falling back to go install ($Version)..."
+    } elseif ($env:MESH_ALLOW_GO_FALLBACK -eq "1" -and (Get-Command go -ErrorAction SilentlyContinue)) {
+        Write-Host "Prebuilt release not available; building via go install ($Version)..."
         $env:GOBIN = $InstallDir
         & go install "github.com/$Repo/cmd/mesh@$Version"
     } else {
-        throw "Could not download release binary and Go is not installed."
+        throw "Could not download verified release binary for $Version ($Asset). Re-run with MESH_ALLOW_GO_FALLBACK=1 to build from source with Go."
     }
     Write-Host "Run '$(Join-Path $InstallDir 'mesh.exe') up' to start your local AI cluster."
 } finally {

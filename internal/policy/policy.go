@@ -71,8 +71,18 @@ type SafetyConfig struct {
 	AutoApproveLocalSelf           bool     `json:"auto_approve_local_self"`
 	AllowBatteryNodesForSharding   bool     `json:"allow_battery_nodes_for_sharding"`
 	BindManagedEnginesLoopbackOnly bool     `json:"bind_managed_engines_loopback_only"`
+	RequireClientAuthOnLAN         *bool    `json:"require_client_auth_on_lan,omitempty"`
 	AllowedManagedRuntimes         []string `json:"allowed_managed_runtimes,omitempty"`
 	MaxManagedProcesses            int      `json:"max_managed_processes,omitempty"`
+}
+
+// RequireClientAuthOnLANEnabled reports whether non-loopback gateways should
+// require client credentials on /v1/* by default (defaults to true).
+func (s SafetyConfig) RequireClientAuthOnLANEnabled() bool {
+	if s.RequireClientAuthOnLAN != nil {
+		return *s.RequireClientAuthOnLAN
+	}
+	return true
 }
 
 // ModelOverride lets an operator manually override automatic placement,
@@ -130,11 +140,13 @@ func DefaultAutomation() AutomationConfig {
 
 // DefaultSafety returns privacy-first guardrails for plug-and-play clusters.
 func DefaultSafety() SafetyConfig {
+	reqLANAuth := true
 	return SafetyConfig{
 		RequireExplicitPeerApproval:    true,
 		AutoApproveLocalSelf:           true,
 		AllowBatteryNodesForSharding:   false,
 		BindManagedEnginesLoopbackOnly: true,
+		RequireClientAuthOnLAN:         &reqLANAuth,
 		AllowedManagedRuntimes: []string{
 			"llama-server", "rpc-server", "vllm-mlx", "mlx-lm", "exo", "ollama", "vllm", "sglang",
 			"kokoro-fastapi", "speaches", "whisper-server", "mlx-audio", "flux-server", "mflux", "sd-server",
@@ -268,6 +280,9 @@ func (p *Policy) EffectiveSafety() SafetyConfig {
 	}
 	if s.MaxManagedProcesses <= 0 {
 		s.MaxManagedProcesses = def.MaxManagedProcesses
+	}
+	if s.RequireClientAuthOnLAN == nil {
+		s.RequireClientAuthOnLAN = def.RequireClientAuthOnLAN
 	}
 	return s
 }

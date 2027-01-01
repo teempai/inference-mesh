@@ -3,6 +3,8 @@ package catalog
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -46,6 +48,9 @@ func TestDownloadGGUFResumeValidationAndBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	mockSum := sha256.Sum256(payload)
+	art.SHA256 = hex.EncodeToString(mockSum[:])
+	art.ExpectedBytes = int64(len(payload))
 
 	// Pre-seed a partial .part file to test Range resume.
 	if err := os.MkdirAll(filepath.Dir(art.LocalPath), 0o755); err != nil {

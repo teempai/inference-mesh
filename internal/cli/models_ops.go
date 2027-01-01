@@ -245,6 +245,10 @@ func cmdPull(ctx context.Context, args []string, streams IO) (int, any, *CLIErro
 		OllamaURL: ollamaURL,
 		MaxBytes:  maxBytes,
 	}); err != nil {
+		if errors.Is(err, catalog.ErrChecksumMismatch) {
+			return 0, nil, newErr(ExitPolicy, "CHECKSUM_MISMATCH", "pull", err.Error(),
+				"Retry the pull or inspect upstream model provenance before installing.")
+		}
 		if errors.Is(err, catalog.ErrDiskBudgetExceeded) {
 			return 0, nil, newErr(ExitPolicy, "DISK_BUDGET_EXCEEDED", "pull", err.Error(),
 				"Free local disk space or raise disk_budget_gb on the target node.")
@@ -257,6 +261,21 @@ func cmdPull(ctx context.Context, args []string, streams IO) (int, any, *CLIErro
 			"Verify network connectivity to HuggingFace and local disk space, or run `mesh pull --dry-run`.")
 	}
 	out["pulled"] = true
+	out["verified"] = strings.TrimSpace(resolvedArt.SHA256) != ""
+	if resolvedArt.VerificationStatus != "" {
+		out["verification_status"] = resolvedArt.VerificationStatus
+	} else {
+		out["verification_status"] = "unverified"
+	}
+	if resolvedArt.Revision != "" {
+		out["revision"] = resolvedArt.Revision
+	}
+	if resolvedArt.SHA256 != "" {
+		out["sha256"] = resolvedArt.SHA256
+	}
+	if resolvedArt.Publisher != "" {
+		out["publisher"] = resolvedArt.Publisher
+	}
 	if resolvedArt.LocalPath != "" {
 		out["local_path"] = resolvedArt.LocalPath
 	}

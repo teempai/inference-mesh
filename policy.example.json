@@ -82,6 +82,7 @@
     "auto_approve_local_self": true,
     "allow_battery_nodes_for_sharding": false,
     "bind_managed_engines_loopback_only": true,
+    "require_client_auth_on_lan": true,
     "allowed_managed_runtimes": [
       "llama-server",
       "rpc-server",

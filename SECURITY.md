@@ -11,8 +11,11 @@ Key built-in guardrails:
 - **mTLS-by-Default Cluster Peering:** `mesh pair` generates a local cluster CA (`0700` dir / `0600` keys) and embeds its SHA-256 fingerprint (`ca_fp`) in short-lived pairing tokens. Joining peers enroll a CA-signed leaf certificate via PKCS#10 CSR over `/cluster/pair-join` without ever copying `ca.key`. Cluster RPCs (`/cluster/rpc`, `/cluster/link-probe`, `/cluster/shard-worker`, `/cluster/rpc-proxy`) require verified mTLS peer certificates and the cluster key, while `/ui` and `/v1/*` remain reachable over HTTPS without client certificates.
 - **Loopback Isolation for Shard Workers:** Managed inference engines and distributed `llama.cpp` `rpc-server` workers bind loopback (`127.0.0.1`) by default; cross-node shard traffic tunnels through the authenticated, peer-allowlisted `/cluster/rpc-proxy` endpoint.
 - **Fail-Closed Gates & Browser Protection:**
+  - Single-machine loopback (`127.0.0.1`) runs friction-free without client keys; non-loopback / paired gateways require client credentials on `/v1/*` by default using an auto-generated `client_key` in `0600` `cluster.json` (or `MESH_CLIENT_KEYS`), with explicit opt-out via `--allow-unauthenticated-lan` / `safety.require_client_auth_on_lan: false` for trusted home LANs.
+  - Set `MESH_ADMIN_KEY` before exposing `/admin/*` beyond loopback. Client keys are never accepted as admin keys.
+  - Curated direct-GGUF catalog downloads pin immutable upstream revisions and verify full-file SHA-256 digests (including resumed downloads) before atomic install; custom/unpinned models report `"verification_status": "unverified"`.
   - Managed engine auto-launching, disk-budgeted model downloads, and optional TTS/STT/ImageGen sidecars (`/v1/audio/*`, `/v1/images/generations`) are opt-in and fail closed when disabled.
-  - Set `MESH_ADMIN_KEY` before exposing `/admin/*` beyond loopback, and optionally set `MESH_CLIENT_KEYS` (comma-separated) to require bearer auth on `/v1/*`. Client keys are never accepted as admin keys.
+  - Built-in `/ui` keeps any entered client key in `sessionStorage` only (never `localStorage`) and offers an ephemeral chat mode.
   - Daemon HTTP handlers validate `Host` headers against DNS rebinding and reject cross-origin requests on `/admin/*` and `/cluster/*` routes.
   - Secrets are stored via environment variables or `0600` files—never inside `policy.json`.
 

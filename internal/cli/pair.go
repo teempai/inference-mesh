@@ -27,7 +27,7 @@ func firewallHintForOS(goos, port string) string {
 	}
 	switch goos {
 	case "linux":
-		return fmt.Sprintf("If remote peers cannot reach port %s, allow inbound TCP %s on your LAN/Tailscale interface (e.g. `sudo firewall-cmd --add-port=%s/tcp --permanent && sudo firewall-cmd --reload` or `sudo ufw allow in on tailscale0 to any port %s proto tcp`).", port, port, port, port)
+		return fmt.Sprintf("If remote peers cannot reach port %s, allow inbound TCP %s only from your private LAN/Tailscale interface (e.g. `sudo ufw allow in on tailscale0 to any port %s proto tcp` or `sudo firewall-cmd --add-rich-rule='rule family=ipv4 source address=100.64.0.0/10 port port=%s protocol=tcp accept' --permanent && sudo firewall-cmd --reload`).", port, port, port, port)
 	case "windows":
 		return fmt.Sprintf("If remote peers cannot reach port %s, allow inbound TCP %s in Windows Defender Firewall (Admin PowerShell: `New-NetFirewallRule -DisplayName 'inference-mesh' -Direction Inbound -Protocol TCP -LocalPort %s -Profile Private -RemoteAddress LocalSubnet,100.64.0.0/10 -Action Allow`).", port, port, port)
 	case "darwin":
@@ -171,8 +171,17 @@ func cmdPair(args []string, streams IO) (int, any, *CLIError) {
 	if tlsErr != nil {
 		return 0, nil, internalErr("pair", tlsErr)
 	}
+	clientKey := strings.TrimSpace(cfg.ClientKey)
+	if clientKey == "" {
+		ck, ckErr := discovery.GenerateClusterKey()
+		if ckErr != nil {
+			return 0, nil, internalErr("pair", ckErr)
+		}
+		clientKey = ck
+	}
 	cfg.NodeID = nodeID
 	cfg.ClusterKey = clusterKey
+	cfg.ClientKey = clientKey
 	cfg.AdvertiseEndpoint = advertise
 	cfg.MeshName = meshName
 	cfg.CAFingerprint = ctls.CAFingerprint
@@ -185,6 +194,7 @@ func cmdPair(args []string, streams IO) (int, any, *CLIError) {
 	tok, err := discovery.EncodePairToken(discovery.PairToken{
 		Version:       1,
 		ClusterKey:    clusterKey,
+		ClientKey:     clientKey,
 		PeerID:        nodeID,
 		PeerEndpoint:  advertise,
 		MeshName:      meshName,
@@ -203,6 +213,7 @@ func cmdPair(args []string, streams IO) (int, any, *CLIError) {
 		"advertise_endpoint": advertise,
 		"mesh_name":          meshName,
 		"cluster_config":     cfgPath,
+		"client_key":         clientKey,
 		"ca_fp":              ctls.CAFingerprint,
 		"tls_enabled":        tlsEnabled,
 		"expires_at":         exp.Format(time.RFC3339),
@@ -268,6 +279,9 @@ func joinWithPairToken(ctx context.Context, p *parsed, streams IO) (int, any, *C
 
 	cfg.NodeID = nodeID
 	cfg.ClusterKey = tok.ClusterKey
+	if strings.TrimSpace(tok.ClientKey) != "" {
+		cfg.ClientKey = strings.TrimSpace(tok.ClientKey)
+	}
 	cfg.AdvertiseEndpoint = advertise
 	if tok.CAFingerprint != "" {
 		cfg.CAFingerprint = tok.CAFingerprint

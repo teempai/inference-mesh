@@ -50,12 +50,13 @@ if curl -fsSL "${BASE_URL}/${ASSET}" -o "${TMP_DIR}/mesh" && curl -fsSL "${BASE_
   chmod +x "${TMP_DIR}/mesh"
   mv "${TMP_DIR}/mesh" "${INSTALL_DIR}/mesh"
   echo "Installed ${INSTALL_DIR}/mesh (verified SHA-256)."
-elif command -v go >/dev/null 2>&1; then
-  echo "Prebuilt release not available yet; falling back to go install (${VERSION})..."
+elif [ "${MESH_ALLOW_GO_FALLBACK:-0}" = "1" ] && command -v go >/dev/null 2>&1; then
+  echo "Prebuilt release not available; building via go install (${VERSION})..."
   GOBIN="$INSTALL_DIR" go install "github.com/${REPO}/cmd/mesh@${VERSION}"
   echo "Installed ${INSTALL_DIR}/mesh via Go (${VERSION})."
 else
-  echo "Could not download release binary and Go is not installed." >&2
+  echo "Could not download verified release binary for ${VERSION} (${ASSET})." >&2
+  echo "To explicitly build from source with Go, re-run with MESH_ALLOW_GO_FALLBACK=1." >&2
   exit 1
 fi
 

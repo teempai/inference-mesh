@@ -1025,7 +1025,7 @@ func cmdApply(args []string, streams IO) (int, any, *CLIError) {
 
 func cmdUp(ctx context.Context, args []string, streams IO, jsonOut *bool) (int, any, *CLIError) {
 	spec := commonSpec("listen", "policy")
-	spec.bools = append(spec.bools, "mock", "auto", "no-auto", "auto-launch")
+	spec.bools = append(spec.bools, "mock", "auto", "no-auto", "auto-launch", "allow-unauthenticated-lan")
 	p, cerr := parseFlags(args, spec)
 	if cerr != nil {
 		return 0, nil, cerr
@@ -1108,8 +1108,9 @@ func cmdUp(ctx context.Context, args []string, streams IO, jsonOut *bool) (int, 
 	upCtx, cancel := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	srv, err := startDaemonWithOptions(upCtx, listen, stateP, polPath, mgr, pol, rpol, p.bools["mock"], daemonOptions{
-		autoDiscover: autoDiscover,
-		plugAndPlay:  plugAndPlay,
+		autoDiscover:            autoDiscover,
+		plugAndPlay:             plugAndPlay,
+		allowUnauthenticatedLAN: p.bools["allow-unauthenticated-lan"],
 	})
 	if err != nil {
 		if errors.Is(err, policy.ErrLocalOnly) {
@@ -1122,14 +1123,15 @@ func cmdUp(ctx context.Context, args []string, streams IO, jsonOut *bool) (int, 
 		scheme = "https"
 	}
 	data := map[string]any{
-		"schema_version": 1,
-		"local_only":     true,
-		"tls_enabled":    srv.tlsEnabled,
-		"plug_and_play":  plugAndPlay,
-		"listen":         srv.addr,
-		"url":            scheme + "://" + srv.addr,
-		"state_path":     stateP,
-		"policy_path":    polPath,
+		"schema_version":       1,
+		"local_only":           true,
+		"tls_enabled":          srv.tlsEnabled,
+		"client_auth_required": srv.clientAuthRequired,
+		"plug_and_play":        plugAndPlay,
+		"listen":               srv.addr,
+		"url":                  scheme + "://" + srv.addr,
+		"state_path":           stateP,
+		"policy_path":          polPath,
 		"endpoints": []string{
 			"/health", "/llms.txt", "/openapi.json", "/v1/introspect",
 			"/v1/models", "/v1/capabilities", "/v1/catalog/runnable", "/ui",
@@ -1149,7 +1151,11 @@ func cmdUp(ctx context.Context, args []string, streams IO, jsonOut *bool) (int, 
 		writeEnvelope(streams.Stdout, true, data, nil)
 		out = emittedData{}
 	} else {
-		fmt.Fprintf(streams.Stdout, "inference-mesh listening on %s://%s (local-only)\n", scheme, srv.addr)
+		authNote := ""
+		if srv.clientAuthRequired {
+			authNote = " (client auth required on /v1/*; key in cluster.json or MESH_CLIENT_KEYS)"
+		}
+		fmt.Fprintf(streams.Stdout, "inference-mesh listening on %s://%s (local-only)%s\n", scheme, srv.addr, authNote)
 		out = emittedData{}
 	}
 	// Serve until context canceled / signal, then deterministically stop all
