@@ -8,7 +8,7 @@ Devices can join, sleep, reboot, or leave at any time. The cluster continuously 
 
 ## What It Does
 
-- **Pools your existing hardware:** Unites Macs, Linux machines, and Windows PCs—running engines like `llama.cpp`, `Ollama`, `vllm-mlx`, `vLLM`, `SGLang`, or `exo`—into one shared AI cluster instead of isolated islands.
+- **Pools your existing hardware:** Unites Macs, Linux machines, and Windows PCs—running engines like `llama.cpp`, `Ollama`, `oMLX`, `vllm-mlx`, `vLLM`, `SGLang`, or `exo`—into one shared AI cluster instead of isolated islands.
 - **Adapts as devices come and go:** Every machine runs a local gateway and shares cluster state with its peers. If one machine goes offline or reboots, another automatically takes over the shared endpoint (`mesh.local`) so your apps and chat keep working.
 - **Automatically exposes models your setup can run:** Continuously checks the memory, speed, and disk space across your online devices and publishes the models your cluster can actually serve right now.
 - **Keeps live chat fast and responsive:** Prioritizes interactive conversations ahead of background workloads, routes follow-up turns back to machines with warm prompt caches, and respects each machine's owner when they need their device back.
@@ -17,7 +17,7 @@ Devices can join, sleep, reboot, or leave at any time. The cluster continuously 
 
 ## How It Works
 
-1. **Run `mesh up` on your machine.** It automatically detects your hardware (CPU, RAM, GPU VRAM, unified memory, disk, and power state), discovers any running local inference engines (`Ollama`, `llama-server`, `vllm-mlx`, `mlx-lm`, `vLLM`, `SGLang`, `exo`), and immediately exposes their live models—no manual engine wiring required.
+1. **Run `mesh up` on your machine.** It automatically detects your hardware (CPU, RAM, GPU VRAM, unified memory, disk, and power state), discovers any running local inference engines (`Ollama`, `llama-server`, `oMLX`, `vllm-mlx`, `mlx-lm`, `vLLM`, `SGLang`, `exo`), and immediately exposes their live models—no manual engine wiring required.
 2. **Add another computer in one command.** Run `mesh pair` on an existing machine and paste the single `mesh join --token ...` command on the new device. Pairing credentials are saved locally (`0600`) and peers connect automatically.
 3. **Point any OpenAI-compatible app—or open `/ui` in your browser—at the mesh.** Responses stream live token-by-token, the cluster picks the right model and machine for each request, traffic shifts seamlessly as devices sleep or reboot, and you can override any automatic choice whenever you like.
 

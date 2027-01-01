@@ -26,7 +26,7 @@ type compatConfig struct {
 	explicitURL bool
 }
 
-// openAICompatAdapter serves llama-server, vllm-mlx, mlx-lm, vLLM, SGLang,
+// openAICompatAdapter serves llama-server, omlx, vllm-mlx, mlx-lm, vLLM, SGLang,
 // exo and Ollama through their local OpenAI-compatible HTTP interfaces.
 type openAICompatAdapter struct {
 	cfg       compatConfig
@@ -73,6 +73,11 @@ func newCompatAdapter(cfg compatConfig, rawURL string) *openAICompatAdapter {
 // NewLlamaServer creates an adapter for llama.cpp's llama-server.
 func NewLlamaServer(baseURL string) Adapter {
 	return newCompatAdapter(compatConfig{name: "llama-server", binary: "llama-server", defaultURL: "http://127.0.0.1:8081", healthPath: "/health"}, baseURL)
+}
+
+// NewOMLX creates an adapter for oMLX (Apple Silicon MLX with tiered RAM+SSD KV cache).
+func NewOMLX(baseURL string) Adapter {
+	return newCompatAdapter(compatConfig{name: "omlx", binary: "omlx", defaultURL: "http://127.0.0.1:8000", healthPath: "/v1/models"}, baseURL)
 }
 
 // NewVLLMMLX creates an adapter for vllm-mlx (Apple Silicon MLX).

@@ -148,7 +148,7 @@ func DefaultSafety() SafetyConfig {
 		BindManagedEnginesLoopbackOnly: true,
 		RequireClientAuthOnLAN:         &reqLANAuth,
 		AllowedManagedRuntimes: []string{
-			"llama-server", "rpc-server", "vllm-mlx", "mlx-lm", "exo", "ollama", "vllm", "sglang",
+			"llama-server", "rpc-server", "omlx", "vllm-mlx", "mlx-lm", "exo", "ollama", "vllm", "sglang",
 			"kokoro-fastapi", "speaches", "whisper-server", "mlx-audio", "flux-server", "mflux", "sd-server",
 		},
 		MaxManagedProcesses: 4,
@@ -507,7 +507,7 @@ func (p *Policy) Validate() error {
 // placement/runtime overrides fail-closed.
 func ValidateAutomationSafetyOverrides(safety *SafetyConfig, overrides *OverridesConfig) error {
 	knownRuntimes := map[string]bool{
-		"llama-server": true, "rpc-server": true, "vllm-mlx": true, "mlx-lm": true,
+		"llama-server": true, "rpc-server": true, "omlx": true, "vllm-mlx": true, "mlx-lm": true,
 		"vllm": true, "sglang": true, "exo": true, "ollama": true, "mock": true,
 		// Optional local modality sidecar runtimes (TTS, STT, ImageGen).
 		"kokoro-fastapi": true, "speaches": true, "mlx-audio": true, "whisper-server": true,

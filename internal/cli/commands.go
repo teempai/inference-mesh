@@ -681,7 +681,7 @@ func cmdDoctor(args []string, streams IO) (int, any, *CLIError) {
 	}
 	rtRem := ""
 	if len(native) == 0 {
-		rtRem = "Install a local runtime (llama-server, vllm-mlx, mlx-lm, vLLM, SGLang, exo, or Ollama) or set MESH_*_URL to a loopback runtime; the deterministic mock runtime is available for testing."
+		rtRem = "Install a local runtime (llama-server, omlx, vllm-mlx, mlx-lm, vLLM, SGLang, exo, or Ollama) or set MESH_*_URL to a loopback runtime; the deterministic mock runtime is available for testing."
 	}
 	checks = append(checks, doctorCheck{
 		Name: "runtimes", OK: len(native) > 0, Severity: "warning",

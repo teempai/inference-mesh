@@ -274,4 +274,24 @@ func TestBootstrapEngineInstallAcrossOSesDryRunAndExec(t *testing.T) {
 	if err != nil || resWin.Executed || ranBin != "" || !strings.Contains(resWin.Command, "ggml-org.llama.cpp") {
 		t.Fatalf("Windows bootstrap --install --dry-run mismatch: err=%v res=%+v ran=%q", err, resWin, ranBin)
 	}
+
+	// macOS arm64 --engine omlx -> brew install jundot/omlx/omlx (and rejected on linux/windows)
+	resOMLX, err := RunEngineInstall(context.Background(), BootstrapOptions{
+		GOOS: "darwin", GOARCH: "arm64", Engine: "omlx", DryRun: true,
+		LookPath: func(name string) (string, error) {
+			if name == "brew" {
+				return "/opt/homebrew/bin/brew", nil
+			}
+			return "", os.ErrNotExist
+		},
+	})
+	if err != nil || resOMLX.Executed || !strings.Contains(resOMLX.Command, "install jundot/omlx/omlx") {
+		t.Fatalf("macOS omlx bootstrap --install --dry-run mismatch: err=%v res=%+v", err, resOMLX)
+	}
+	if _, err := ResolveEngineInstallAction(BootstrapOptions{GOOS: "linux", GOARCH: "amd64", Engine: "omlx"}); err == nil {
+		t.Fatal("expected omlx install on linux to fail")
+	}
+	if _, err := ResolveEngineInstallAction(BootstrapOptions{GOOS: "windows", GOARCH: "amd64", Engine: "omlx"}); err == nil {
+		t.Fatal("expected omlx install on windows to fail")
+	}
 }

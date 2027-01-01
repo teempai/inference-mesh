@@ -213,7 +213,7 @@ func cmdPull(ctx context.Context, args []string, streams IO) (int, any, *CLIErro
 	resolvedArt, rerr := catalog.ResolveArtifactPath(modelID, rt, catalog.DefaultModelsDir())
 	if rerr != nil {
 		return 0, nil, newErr(ExitUsage, "ARTIFACT_UNRESOLVED", "pull", rerr.Error(),
-			"Choose a catalog model ID or pass a supported --runtime (ollama, llama-server, vllm-mlx, mlx-lm, vllm, sglang).")
+			"Choose a catalog model ID or pass a supported --runtime (ollama, llama-server, omlx, vllm-mlx, mlx-lm, vllm, sglang).")
 	}
 	ollamaURL := strings.TrimSpace(p.vals["ollama-url"])
 	if ollamaURL == "" {

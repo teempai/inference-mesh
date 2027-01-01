@@ -73,6 +73,23 @@ func TestBuildLaunchCommandValidatesAndRejectsInjection(t *testing.T) {
 		t.Fatalf("missing TP/host args: %q", joined)
 	}
 
+	// oMLX launch uses the parent container directory of ModelPath for --model-dir.
+	bin, args, _, err = BuildLaunchCommand(LaunchSpec{
+		ModelID:   "qwen2.5-32b-instruct",
+		ModelPath: "/tmp/models/mlx/mlx-community/Qwen2.5-32B-Instruct-4bit",
+		Runtime:   "omlx",
+		Strategy:  "single",
+		Host:      "127.0.0.1",
+		Port:      8000,
+	})
+	if err != nil || bin != "omlx" {
+		t.Fatalf("unexpected omlx build: bin=%q err=%v", bin, err)
+	}
+	omlxJoined := strings.Join(args, " ")
+	if !strings.Contains(omlxJoined, "serve --model-dir /tmp/models/mlx/mlx-community") || !strings.Contains(omlxJoined, "--host 127.0.0.1 --port 8000") {
+		t.Fatalf("unexpected omlx args: %q", omlxJoined)
+	}
+
 	// PP layer splits for llama-server.
 	bin, args, _, err = BuildLaunchCommand(LaunchSpec{
 		ModelID: "dense-640b", Runtime: "llama-server", Strategy: "pp",

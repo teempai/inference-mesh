@@ -1,5 +1,5 @@
 // Package runtime defines the pluggable runtime supervisor interface and
-// concrete adapters for llama-server, vllm-mlx, mlx-lm, vLLM, SGLang, exo,
+// concrete adapters for llama-server, omlx, vllm-mlx, mlx-lm, vLLM, SGLang, exo,
 // Ollama, and a deterministic mock runtime for tests.
 package runtime
 
@@ -175,6 +175,7 @@ func Detect() *Registry {
 		ctor   func(string) Adapter
 	}{
 		{"llama-server", "llama-server", "MESH_LLAMA_SERVER_URL", NewLlamaServer},
+		{"omlx", "omlx", "MESH_OMLX_URL", NewOMLX},
 		{"vllm-mlx", "vllm-mlx", "MESH_VLLM_MLX_URL", NewVLLMMLX},
 		{"mlx-lm", "mlx_lm.server", "MESH_MLX_LM_URL", NewMLXLM},
 		{"vllm", "vllm", "MESH_VLLM_URL", NewVLLM},
@@ -201,6 +202,7 @@ func Detect() *Registry {
 func AdapterBinaryNames() map[string]string {
 	return map[string]string{
 		"llama-server": "llama-server",
+		"omlx":         "omlx",
 		"vllm-mlx":     "vllm-mlx",
 		"mlx-lm":       "mlx_lm.server",
 		"vllm":         "vllm",

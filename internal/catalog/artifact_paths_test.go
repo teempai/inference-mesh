@@ -41,7 +41,7 @@ func TestResolveArtifactPathPerRuntime(t *testing.T) {
 	if !mlx.Resolved || mlx.Kind != ArtifactKindMLXSnapshot || mlx.LocalPath != wantMLX || mlx.Repo != "mlx-community/Qwen2.5-0.5B-Instruct-4bit" {
 		t.Fatalf("unexpected mlx resolution: %+v", mlx)
 	}
-	for _, rt := range []string{"mlx-lm", "exo"} {
+	for _, rt := range []string{"omlx", "mlx-lm", "exo"} {
 		got, err := ResolveArtifactPath("qwen2.5-0.5b-instruct", rt, root)
 		if err != nil || got.LocalPath != wantMLX || got.Kind != ArtifactKindMLXSnapshot {
 			t.Fatalf("%s resolution mismatch: %+v %v", rt, got, err)

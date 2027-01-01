@@ -38,7 +38,7 @@ type Model struct {
 // RuntimeOverheadGB is reserved per model instance for runtime/CUDA graphs.
 const RuntimeOverheadGB = 0.8
 
-var allRuntimes = []string{"vllm-mlx", "mlx-lm", "vllm", "sglang", "llama-server", "exo", "ollama", "mock"}
+var allRuntimes = []string{"omlx", "vllm-mlx", "mlx-lm", "vllm", "sglang", "llama-server", "exo", "ollama", "mock"}
 
 func defaultLicenseForFamily(family string) string {
 	switch {
@@ -75,8 +75,8 @@ func BuiltinModels() []Model {
 		mk("llama3.2-1b-instruct", "llama3.2", 1.2, 0, false, "q4_k_m", 0.85, 0.03, 8192, []string{"fast"}, []string{"fast", "auto"}, nil, 0.95),
 		mk("llama-guard-3-1b", "llama-guard", 1.0, 0, false, "q4_k_m", 0.9, 0.03, 8192, []string{"guard"}, []string{"guard"}, nil, 1.0),
 		mk("qwen2.5-3b-instruct", "qwen2.5", 3.1, 0, false, "q4_k_m", 2.1, 0.06, 16384, []string{"fast", "reasoning"}, []string{"fast", "reasoning", "auto"}, nil, 2.3),
-		mk("nomic-embed-text-v1.5", "nomic", 0.14, 0, false, "f16", 0.3, 0.0, 8192, []string{"embed"}, []string{"embed"}, []string{"mock", "llama-server", "vllm", "mlx-lm", "ollama", "sglang"}, 0.4),
-		mk("bge-m3", "bge", 0.57, 0, false, "f16", 1.2, 0.0, 8192, []string{"embed"}, []string{"embed"}, []string{"mock", "llama-server", "vllm", "mlx-lm", "ollama", "sglang"}, 1.3),
+		mk("nomic-embed-text-v1.5", "nomic", 0.14, 0, false, "f16", 0.3, 0.0, 8192, []string{"embed"}, []string{"embed"}, []string{"mock", "llama-server", "omlx", "vllm", "mlx-lm", "ollama", "sglang"}, 0.4),
+		mk("bge-m3", "bge", 0.57, 0, false, "f16", 1.2, 0.0, 8192, []string{"embed"}, []string{"embed"}, []string{"mock", "llama-server", "omlx", "vllm", "mlx-lm", "ollama", "sglang"}, 1.3),
 		mk("qwen2.5-coder-7b-instruct", "qwen2.5-coder", 7.6, 0, false, "q4_k_m", 4.7, 0.12, 16384, []string{"code"}, []string{"code", "auto"}, nil, 5.0),
 		mk("deepseek-r1-distill-qwen-7b", "deepseek-r1", 7.6, 0, false, "q4_k_m", 4.8, 0.14, 16384, []string{"reasoning"}, []string{"reasoning", "auto"}, nil, 5.1),
 		mk("llama3.1-8b-instruct", "llama3.1", 8.0, 0, false, "q4_k_m", 4.9, 0.13, 16384, []string{"reasoning", "fast"}, []string{"reasoning", "code", "fast", "auto"}, nil, 5.2),
@@ -646,7 +646,7 @@ func estimateTokS(m Model, n node.Node) float64 {
 	}
 	eff := 0.55
 	switch {
-	case n.HasRuntime("mlx-lm"), n.HasRuntime("vllm-mlx"):
+	case n.HasRuntime("omlx"), n.HasRuntime("mlx-lm"), n.HasRuntime("vllm-mlx"):
 		eff = 0.62
 	case n.HasRuntime("vllm"), n.HasRuntime("sglang"):
 		eff = 0.6

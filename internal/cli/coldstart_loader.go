@@ -151,7 +151,7 @@ func (l *daemonColdStartLoader) ensureModelLoaded(ctx context.Context, modelID s
 		return router.ColdStartLoadResult{ModelID: modelID}, &router.ColdStartError{
 			Code: "no_managed_runtime", Message: fmt.Sprintf("no allowed managed runtime available for model %q on node %q", modelID, n.ID),
 			Status: http.StatusServiceUnavailable, Err: router.ErrColdStartFailed,
-			Remediation: []string{"start/install a supported engine (llama-server, vllm-mlx, mlx-lm, vllm, sglang, exo)", "mesh doctor --json", "mesh bootstrap --json"},
+			Remediation: []string{"start/install a supported engine (llama-server, omlx, vllm-mlx, mlx-lm, vllm, sglang, exo)", "mesh doctor --json", "mesh bootstrap --json"},
 		}
 	}
 
@@ -385,7 +385,7 @@ func chooseColdStartRuntime(modelRTs, nodeRTs, allowed []string) string {
 		if lr == "" || lr == "mock" || lr == "rpc-server" {
 			continue
 		}
-		if lr == "llama-server" || lr == "vllm-mlx" || lr == "mlx-lm" || lr == "vllm" || lr == "sglang" || lr == "exo" || lr == "ollama" {
+		if lr == "llama-server" || lr == "omlx" || lr == "vllm-mlx" || lr == "mlx-lm" || lr == "vllm" || lr == "sglang" || lr == "exo" || lr == "ollama" {
 			if len(nodeRTs) > 0 && !has(nodeRTs, lr) {
 				continue
 			}
@@ -400,7 +400,7 @@ func chooseColdStartRuntime(modelRTs, nodeRTs, allowed []string) string {
 	if len(nodeRTs) == 0 {
 		for _, rt := range candidates {
 			lr := strings.ToLower(strings.TrimSpace(rt))
-			if lr == "llama-server" || lr == "vllm-mlx" || lr == "mlx-lm" || lr == "vllm" || lr == "sglang" || lr == "exo" {
+			if lr == "llama-server" || lr == "omlx" || lr == "vllm-mlx" || lr == "mlx-lm" || lr == "vllm" || lr == "sglang" || lr == "exo" {
 				if len(allowedSet) == 0 || allowedSet[lr] {
 					return lr
 				}

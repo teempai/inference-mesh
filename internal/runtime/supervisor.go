@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -56,6 +57,7 @@ func DiscoverLocalEndpoints(ctx context.Context) []DiscoveredEngine {
 	defs := []probeDef{
 		{runtime: "ollama", binary: "ollama", port: 11434, path: "/api/tags"},
 		{runtime: "llama-server", binary: "llama-server", port: 8081, path: "/v1/models"},
+		{runtime: "omlx", binary: "omlx", port: 8000, path: "/v1/models"},
 		{runtime: "vllm-mlx", binary: "vllm-mlx", port: 8000, path: "/v1/models"},
 		{runtime: "mlx-lm", binary: "mlx_lm.server", port: 8080, path: "/v1/models"},
 		{runtime: "exo", binary: "exo", port: 52415, path: "/v1/models"},
@@ -74,17 +76,26 @@ func DiscoverLocalEndpoints(ctx context.Context) []DiscoveredEngine {
 		},
 	}
 
-	var out []DiscoveredEngine
+	// Resolve binaries first so that when multiple engines share a default port
+	// (e.g., omlx / vllm-mlx / vllm on :8000), an installed binary claims the
+	// live port before an uninstalled fallback does.
+	binPaths := make([]string, len(defs))
+	for i, d := range defs {
+		binPaths[i], _ = exec.LookPath(d.binary)
+	}
+	running := make([]bool, len(defs))
+	models := make([][]string, len(defs))
 	claimedPort := map[int]bool{}
-	for _, d := range defs {
-		if ctx != nil && ctx.Err() != nil {
-			return out
-		}
-		binPath, _ := exec.LookPath(d.binary)
-		addr := fmt.Sprintf("http://127.0.0.1:%d", d.port)
-		running := false
-		var models []string
-		if !claimedPort[d.port] {
+	probePass := func(requireBin bool) {
+		for i, d := range defs {
+			if ctx != nil && ctx.Err() != nil {
+				return
+			}
+			hasBin := binPaths[i] != ""
+			if hasBin != requireBin || claimedPort[d.port] {
+				continue
+			}
+			addr := fmt.Sprintf("http://127.0.0.1:%d", d.port)
 			pctx, cancel := context.WithTimeout(ctx, 350*time.Millisecond)
 			req, err := http.NewRequestWithContext(pctx, http.MethodGet, addr+d.path, nil)
 			if err == nil {
@@ -93,24 +104,30 @@ func DiscoverLocalEndpoints(ctx context.Context) []DiscoveredEngine {
 					body, _ := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
 					_ = resp.Body.Close()
 					if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-						running = true
+						running[i] = true
 						claimedPort[d.port] = true
-						models = extractDiscoveredModels(body)
+						models[i] = extractDiscoveredModels(body)
 					}
 				}
 			}
 			cancel()
 		}
-		if binPath == "" && !running {
+	}
+	probePass(true)
+	probePass(false)
+
+	var out []DiscoveredEngine
+	for i, d := range defs {
+		if binPaths[i] == "" && !running[i] {
 			continue
 		}
 		out = append(out, DiscoveredEngine{
 			Runtime:      d.runtime,
 			Binary:       d.binary,
-			BinaryPath:   binPath,
-			Address:      addr,
-			Running:      running,
-			LoadedModels: models,
+			BinaryPath:   binPaths[i],
+			Address:      fmt.Sprintf("http://127.0.0.1:%d", d.port),
+			Running:      running[i],
+			LoadedModels: models[i],
 		})
 	}
 	return out
@@ -330,6 +347,19 @@ func BuildLaunchCommand(spec LaunchSpec) (string, []string, map[string]string, e
 		}
 		return "llama-server", args, extraEnv, nil
 
+	case "omlx":
+		// omlx scans immediate subdirectories inside --model-dir, so when given
+		// a resolved model snapshot path (e.g. ~/.inference-mesh/models/mlx/mlx-community/<model>)
+		// point --model-dir at its parent container directory.
+		modelDir := modelArg
+		if strings.TrimSpace(spec.ModelPath) != "" {
+			if parent := filepath.Dir(filepath.Clean(modelArg)); parent != "" && parent != "." && parent != string(filepath.Separator) {
+				modelDir = parent
+			}
+		}
+		args := []string{"serve", "--model-dir", modelDir, "--host", host, "--port", portStr}
+		return "omlx", args, extraEnv, nil
+
 	case "vllm-mlx":
 		args := []string{"serve", modelArg, "--host", host, "--port", portStr}
 		if spec.TPShards >= 2 {
@@ -423,7 +453,7 @@ func defaultPortForRuntime(rt string) int {
 		return 8081
 	case "rpc-server":
 		return 50052
-	case "vllm-mlx", "vllm":
+	case "omlx", "vllm-mlx", "vllm":
 		return 8000
 	case "mlx-lm":
 		return 8080

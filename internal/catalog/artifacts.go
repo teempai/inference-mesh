@@ -70,7 +70,7 @@ func DefaultModelsDir() string {
 // ResolveArtifactPath computes the deterministic local on-disk path for a
 // catalog model on the target runtime. Layout:
 //   - llama-server/rpc-server: <modelsDir>/gguf/<GGUFRepo>/<GGUFFile>
-//   - vllm-mlx/mlx-lm/exo:     <modelsDir>/mlx/<MLXRepo>
+//   - omlx/vllm-mlx/mlx-lm/exo: <modelsDir>/mlx/<MLXRepo>
 //   - vllm/sglang:             <modelsDir>/hf/<HFRepo>
 //   - ollama:                  no local path (managed by the Ollama store)
 //
@@ -98,7 +98,7 @@ func ResolveArtifactPath(modelID, runtimeName, modelsDir string) (ResolvedArtifa
 				kind = ArtifactKindGGUFFile
 			case "vllm", "sglang":
 				kind = ArtifactKindHFSnapshotDir
-			case "vllm-mlx", "mlx-lm", "exo":
+			case "omlx", "vllm-mlx", "mlx-lm", "exo":
 				kind = ArtifactKindMLXSnapshot
 			default:
 				return out, fmt.Errorf("%w: runtime %q does not accept local artifact paths", ErrNoLocalArtifactPath, runtimeName)
@@ -145,7 +145,7 @@ func ResolveArtifactPath(modelID, runtimeName, modelsDir string) (ResolvedArtifa
 		out.Resolved = true
 		out.Exists = pathExists(out.LocalPath)
 		return out, nil
-	case "vllm-mlx", "mlx-lm", "exo":
+	case "omlx", "vllm-mlx", "mlx-lm", "exo":
 		if art.MLXRepo == "" {
 			return out, fmt.Errorf("%w: model %q has no MLX artifact", ErrNoLocalArtifactPath, modelID)
 		}
@@ -354,7 +354,7 @@ func ResolveArtifact(modelID, runtimeName string) (ModelArtifact, string, bool) 
 		if art.GGUFRepo != "" && art.GGUFFile != "" {
 			return art, art.GGUFRepo + ":" + art.GGUFFile, true
 		}
-	case "vllm-mlx", "mlx-lm", "exo":
+	case "omlx", "vllm-mlx", "mlx-lm", "exo":
 		if art.MLXRepo != "" {
 			return art, art.MLXRepo, true
 		}

@@ -130,7 +130,7 @@ type DownloadOptions struct {
 //   - ollama: streams POST /api/pull against the local Ollama daemon
 //   - llama-server / rpc-server: streams the GGUF file with Range resume,
 //     disk-budget enforcement, GGUF magic header verification, and atomic rename
-//   - vllm-mlx / mlx-lm / exo / vllm / sglang: invokes local hf /
+//   - omlx / vllm-mlx / mlx-lm / exo / vllm / sglang: invokes local hf /
 //     huggingface-cli snapshot download into art.LocalPath
 func DownloadArtifact(ctx context.Context, art ResolvedArtifactPath, opts DownloadOptions) error {
 	emit := func(phase string, done, total int64, msg string) {

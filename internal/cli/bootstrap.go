@@ -128,6 +128,9 @@ func bootstrapEngineCatalog(goos string) []BootstrapEngine {
 		{Name: "ollama", Role: "Local model runner (loopback API)",
 			InstallCommand: "Install Ollama with your OS package manager or the official local installer, then run `ollama serve` on 127.0.0.1:11434.",
 			Notes:          "Keep OLLAMA_HOST bound to 127.0.0.1; never expose it on 0.0.0.0."},
+		{Name: "omlx", Role: "Apple Silicon MLX inference with continuous batching & tiered RAM+SSD KV cache",
+			InstallCommand: "brew install jundot/omlx/omlx",
+			Notes:          "Uses local MLX snapshot directories persisted in node state; single-node Apple Silicon macOS only."},
 		{Name: "vllm-mlx", Role: "Apple Silicon MLX snapshot inference",
 			InstallCommand: "python3 -m pip install --user vllm-mlx",
 			Notes:          "Uses local MLX snapshot directories persisted in node state."},
@@ -164,7 +167,7 @@ func BuildBootstrapPlan(opts BootstrapOptions) BootstrapPlan {
 
 	recommendedSet := map[string]bool{}
 	if opts.GOOS == "darwin" && opts.GOARCH == "arm64" {
-		for _, e := range []string{"mlx-lm", "vllm-mlx", "llama-server"} {
+		for _, e := range []string{"omlx", "vllm-mlx", "mlx-lm", "llama-server"} {
 			recommendedSet[e] = true
 		}
 	} else if snap.GPU != "" || snap.VRAMTotalGB > 0 {
@@ -284,15 +287,18 @@ func ResolveEngineInstallAction(opts BootstrapOptions) (EngineInstallResult, err
 	if eng == "" || eng == "auto" {
 		eng = "llama.cpp"
 	}
-	if eng != "llama.cpp" && eng != "ollama" && eng != "mlx-lm" {
-		return EngineInstallResult{}, fmt.Errorf("unsupported --engine %q (want auto, llama.cpp, ollama, or mlx-lm)", opts.Engine)
+	if eng != "llama.cpp" && eng != "ollama" && eng != "mlx-lm" && eng != "omlx" {
+		return EngineInstallResult{}, fmt.Errorf("unsupported --engine %q (want auto, llama.cpp, ollama, omlx, or mlx-lm)", opts.Engine)
 	}
 	// Check if already installed.
 	checkBin := "llama-server"
-	if eng == "ollama" {
+	switch eng {
+	case "ollama":
 		checkBin = "ollama"
-	} else if eng == "mlx-lm" {
+	case "mlx-lm":
 		checkBin = "mlx_lm.server"
+	case "omlx":
+		checkBin = "omlx"
 	}
 	if p, err := opts.LookPath(checkBin); err == nil && strings.TrimSpace(p) != "" {
 		return EngineInstallResult{
@@ -303,6 +309,9 @@ func ResolveEngineInstallAction(opts BootstrapOptions) (EngineInstallResult, err
 
 	switch opts.GOOS {
 	case "darwin":
+		if eng == "omlx" && opts.GOARCH != "arm64" {
+			return EngineInstallResult{}, fmt.Errorf("omlx requires Apple Silicon (darwin/arm64)")
+		}
 		if eng == "mlx-lm" {
 			py, err := opts.LookPath("python3")
 			if err != nil {
@@ -316,8 +325,11 @@ func ResolveEngineInstallAction(opts BootstrapOptions) (EngineInstallResult, err
 		}
 		if brew, err := opts.LookPath("brew"); err == nil {
 			pkg := "llama.cpp"
-			if eng == "ollama" {
+			switch eng {
+			case "ollama":
 				pkg = "ollama"
+			case "omlx":
+				pkg = "jundot/omlx/omlx"
 			}
 			args := []string{"install", pkg}
 			return EngineInstallResult{
@@ -325,7 +337,7 @@ func ResolveEngineInstallAction(opts BootstrapOptions) (EngineInstallResult, err
 				Command: brew + " " + strings.Join(args, " "), DryRun: opts.DryRun,
 			}, nil
 		}
-		if opts.GOARCH == "arm64" {
+		if opts.GOARCH == "arm64" && (strings.TrimSpace(opts.Engine) == "" || strings.EqualFold(strings.TrimSpace(opts.Engine), "auto")) {
 			if py, err := opts.LookPath("python3"); err == nil {
 				args := []string{"-m", "pip", "install", "--user", "mlx-lm"}
 				return EngineInstallResult{
@@ -337,6 +349,9 @@ func ResolveEngineInstallAction(opts BootstrapOptions) (EngineInstallResult, err
 		return EngineInstallResult{}, fmt.Errorf("Homebrew (`brew`) not found; install Homebrew from https://brew.sh then re-run `mesh bootstrap --install`")
 
 	case "windows":
+		if eng == "mlx-lm" || eng == "omlx" {
+			return EngineInstallResult{}, fmt.Errorf("%s is only supported on Apple Silicon macOS", eng)
+		}
 		if winget, err := opts.LookPath("winget"); err == nil {
 			pkgID := "ggml-org.llama.cpp"
 			if eng == "ollama" {
@@ -351,13 +366,16 @@ func ResolveEngineInstallAction(opts BootstrapOptions) (EngineInstallResult, err
 		return EngineInstallResult{}, fmt.Errorf("`winget` not found on Windows; install App Installer (winget) or download llama.cpp from https://github.com/ggml-org/llama.cpp/releases")
 
 	case "linux":
-		if eng == "mlx-lm" {
-			return EngineInstallResult{}, fmt.Errorf("mlx-lm is only supported on Apple Silicon macOS")
+		if eng == "mlx-lm" || eng == "omlx" {
+			return EngineInstallResult{}, fmt.Errorf("%s is only supported on Apple Silicon macOS", eng)
 		}
 		if brew, err := opts.LookPath("brew"); err == nil {
 			pkg := "llama.cpp"
-			if eng == "ollama" {
+			switch eng {
+			case "ollama":
 				pkg = "ollama"
+			case "omlx":
+				pkg = "jundot/omlx/omlx"
 			}
 			args := []string{"install", pkg}
 			return EngineInstallResult{

@@ -346,7 +346,7 @@ func runtimeCompatible(rt string, localRuntimes []string) bool {
 
 func isManagedRuntime(rt string) bool {
 	switch strings.ToLower(strings.TrimSpace(rt)) {
-	case "llama-server", "vllm-mlx", "mlx-lm", "vllm", "sglang", "exo":
+	case "llama-server", "omlx", "vllm-mlx", "mlx-lm", "vllm", "sglang", "exo":
 		return true
 	}
 	return false
@@ -354,7 +354,7 @@ func isManagedRuntime(rt string) bool {
 
 func runtimeRequiresModelPath(rt string) bool {
 	switch strings.ToLower(strings.TrimSpace(rt)) {
-	case "llama-server", "vllm-mlx", "mlx-lm", "vllm", "sglang":
+	case "llama-server", "omlx", "vllm-mlx", "mlx-lm", "vllm", "sglang":
 		return true
 	}
 	return false
@@ -393,7 +393,7 @@ func ElasticDegradeForPolicy(m planner.Model, nodes []planner.Node, unavailable 
 func firstPlannerRuntime(rs []string) string {
 	for _, rt := range rs {
 		switch strings.ToLower(strings.TrimSpace(rt)) {
-		case "llama-server", "vllm-mlx", "mlx-lm", "vllm", "sglang", "exo":
+		case "llama-server", "omlx", "vllm-mlx", "mlx-lm", "vllm", "sglang", "exo":
 			return strings.ToLower(strings.TrimSpace(rt))
 		}
 	}
