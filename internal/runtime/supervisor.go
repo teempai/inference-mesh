@@ -717,22 +717,24 @@ type ReconcileReport struct {
 // Supervisor manages local engine child processes under strict safety
 // guardrails.
 type Supervisor struct {
-	mu            sync.Mutex
-	cfg           SupervisorConfig
-	allowed       map[string]bool
-	procs         map[string]*ManagedProcess
-	epochs        map[string]uint64
-	crashStates   map[string]*crashState
-	circuitOpen   map[string]time.Time
-	evictions     int
-	totalRestarts int
-	replanCh      chan ReplanEvent
-	stopCh        chan struct{}
-	stopOnce      sync.Once
-	health        map[string]EngineHealth
-	activeChanged chan struct{}
-	healthStarted bool
-	wg            sync.WaitGroup
+	mu             sync.Mutex
+	cfg            SupervisorConfig
+	allowed        map[string]bool
+	procs          map[string]*ManagedProcess
+	epochs         map[string]uint64
+	crashStates    map[string]*crashState
+	circuitOpen    map[string]time.Time
+	evictions      int
+	totalRestarts  int
+	replanCh       chan ReplanEvent
+	stopCh         chan struct{}
+	stopOnce       sync.Once
+	health         map[string]EngineHealth
+	healthFailures map[string]int
+	starting       map[string]bool
+	activeChanged  chan struct{}
+	healthStarted  bool
+	wg             sync.WaitGroup
 }
 
 // NewSupervisor creates a guarded local engine supervisor.
@@ -784,16 +786,18 @@ func NewSupervisor(cfg SupervisorConfig) *Supervisor {
 		}
 	}
 	return &Supervisor{
-		cfg:           cfg,
-		allowed:       allowed,
-		procs:         map[string]*ManagedProcess{},
-		epochs:        map[string]uint64{},
-		crashStates:   map[string]*crashState{},
-		circuitOpen:   map[string]time.Time{},
-		replanCh:      make(chan ReplanEvent, 64),
-		stopCh:        make(chan struct{}),
-		health:        map[string]EngineHealth{},
-		activeChanged: make(chan struct{}),
+		cfg:            cfg,
+		allowed:        allowed,
+		procs:          map[string]*ManagedProcess{},
+		epochs:         map[string]uint64{},
+		crashStates:    map[string]*crashState{},
+		circuitOpen:    map[string]time.Time{},
+		replanCh:       make(chan ReplanEvent, 64),
+		stopCh:         make(chan struct{}),
+		health:         map[string]EngineHealth{},
+		healthFailures: map[string]int{},
+		starting:       map[string]bool{},
+		activeChanged:  make(chan struct{}),
 	}
 }
 
@@ -888,12 +892,16 @@ func (s *Supervisor) EnsureModel(ctx context.Context, spec LaunchSpec) (ManagedP
 			delete(s.crashStates, spec.ModelID)
 		}
 	}
+	if !exists && len(s.procs)+len(s.starting) >= s.cfg.MaxProcesses && !s.hasIdleEvictableLocked(spec.ModelID) {
+		s.mu.Unlock()
+		return ManagedProcess{}, false, fmt.Errorf("%w: limit=%d", ErrMaxProcessesReached, s.cfg.MaxProcesses)
+	}
 	evictedIDs, evictedProcs, memErr := s.prepareMemoryLocked(spec)
 	if memErr != nil {
 		s.mu.Unlock()
 		return ManagedProcess{}, false, memErr
 	}
-	if !exists && len(s.procs) >= s.cfg.MaxProcesses {
+	if !exists && len(s.procs)+len(s.starting) >= s.cfg.MaxProcesses {
 		// Try evicting one idle non-pinned LRU process to free a process slot.
 		if slotVictim := s.evictOneIdleLocked(spec.ModelID); slotVictim != nil {
 			evictedProcs = append(evictedProcs, slotVictim)
@@ -906,6 +914,9 @@ func (s *Supervisor) EnsureModel(ctx context.Context, spec LaunchSpec) (ManagedP
 		}
 	}
 	_ = evictedIDs
+	if !exists {
+		s.starting[spec.ModelID] = true
+	}
 	restarts := 0
 	if exists {
 		restarts = existing.Restarts + 1
@@ -952,6 +963,9 @@ func (s *Supervisor) EnsureModel(ctx context.Context, spec LaunchSpec) (ManagedP
 	handle, err := s.cfg.Runner.Start(pctx, binary, args, ScrubbedEnv(extraEnv))
 	if err != nil {
 		cancel()
+		s.mu.Lock()
+		delete(s.starting, spec.ModelID)
+		s.mu.Unlock()
 		if exists {
 			// The old process was replaced; restore nothing and fail closed.
 			return ManagedProcess{}, false, err
@@ -981,6 +995,7 @@ func (s *Supervisor) EnsureModel(ctx context.Context, spec LaunchSpec) (ManagedP
 		gen:               epoch,
 	}
 	s.mu.Lock()
+	delete(s.starting, spec.ModelID)
 	if s.epochs[spec.ModelID] != epoch {
 		s.mu.Unlock()
 		_ = handle.Stop(context.Background())
@@ -995,6 +1010,7 @@ func (s *Supervisor) EnsureModel(ctx context.Context, spec LaunchSpec) (ManagedP
 	}
 	s.procs[spec.ModelID] = mp
 	delete(s.health, spec.ModelID)
+	delete(s.healthFailures, spec.ModelID)
 	cp := *mp
 	s.mu.Unlock()
 	s.wg.Add(1)
@@ -1080,6 +1096,8 @@ func (s *Supervisor) StopModel(ctx context.Context, modelID string) error {
 	s.epochs[modelID]++
 	delete(s.procs, modelID)
 	delete(s.health, modelID)
+	delete(s.healthFailures, modelID)
+	delete(s.starting, modelID)
 	delete(s.crashStates, modelID)
 	delete(s.circuitOpen, modelID)
 	s.notifyActiveChangedLocked()

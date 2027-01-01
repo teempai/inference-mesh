@@ -96,8 +96,12 @@ func (s *Server) handleInference(w http.ResponseWriter, r *http.Request, laneNam
 		return
 	}
 	var body map[string]any
-	if err := json.Unmarshal(raw, &body); err != nil {
-		WriteError(w, http.StatusBadRequest, ErrorPayload{Code: "invalid_json", Message: "request body must be a JSON object: " + err.Error(), Component: "router", Remediation: []string{"send valid OpenAI-compatible JSON"}})
+	if err := json.Unmarshal(raw, &body); err != nil || body == nil {
+		msg := "request body must be a JSON object"
+		if err != nil {
+			msg += ": " + err.Error()
+		}
+		WriteError(w, http.StatusBadRequest, ErrorPayload{Code: "invalid_json", Message: msg, Component: "router", Remediation: []string{"send valid OpenAI-compatible JSON"}})
 		return
 	}
 
@@ -391,6 +395,11 @@ func (s *Server) handleInference(w http.ResponseWriter, r *http.Request, laneNam
 							}
 						}
 						specDecStatus = "fallback"
+					} else {
+						s.breaker.ReleaseProbe(targetNode.ID)
+						if draftNode.ID != targetNode.ID {
+							s.breaker.ReleaseProbe(draftNode.ID)
+						}
 					}
 				}
 			}

@@ -92,3 +92,40 @@ func TestHandleShardWorkerStopEnforcesPolicyAndShardScope(t *testing.T) {
 		t.Fatal("shard-worker stop must only stop shardWorkerKey, never raw local model ID")
 	}
 }
+
+func TestHealthFailThresholdAboveOneAndCleanExitCleanup(t *testing.T) {
+	ctx := context.Background()
+	fr := &fakeRunner{}
+	sup := NewSupervisor(SupervisorConfig{
+		AutoLaunch: true, BindLoopbackOnly: true,
+		AllowedRuntimes:     []string{"llama-server"},
+		HealthFailThreshold: 2,
+		RestartOnCleanExit:  false,
+		Runner:              fr,
+	})
+	if _, _, err := sup.EnsureModel(ctx, LaunchSpec{
+		ModelID: "m-thresh", Runtime: "llama-server", Host: "127.0.0.1", Port: 18091,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Failure #1 (< threshold 2): must NOT drain yet.
+	sup.recordHealthResult(EngineHealth{ModelID: "m-thresh", Healthy: false, State: string(HealthStateUnhealthy), Reason: "timeout"})
+	if sup.IsDraining("m-thresh") {
+		t.Fatal("expected single failure below threshold=2 not to drain")
+	}
+	// Failure #2 (== threshold 2): must accumulate and mark draining/unhealthy.
+	sup.recordHealthResult(EngineHealth{ModelID: "m-thresh", Healthy: false, State: string(HealthStateUnhealthy), Reason: "timeout"})
+	if !sup.IsDraining("m-thresh") {
+		t.Fatal("expected second failure at threshold=2 to mark model draining")
+	}
+	if h, ok := sup.Health("m-thresh"); !ok || h.Failures != 2 {
+		t.Fatalf("expected recorded failure count=2, got ok=%v h=%+v", ok, h)
+	}
+
+	// Discovered external endpoint sharing ModelID must not clear managed drain.
+	sup.recordHealthResult(EngineHealth{ModelID: "m-thresh", Endpoint: "http://127.0.0.1:19999", Healthy: true, State: string(HealthStateHealthy)})
+	if !sup.IsDraining("m-thresh") {
+		t.Fatal("external discovered endpoint must not clear managed process drain state")
+	}
+}

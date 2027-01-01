@@ -941,6 +941,7 @@ func startDaemonWithOptions(ctx context.Context, listen, statePath, polPath stri
 	provider.routerSrv = rs
 	_ = provider.Snapshot()
 	dash := ui.NewDashboard(provider)
+	dash.SetClientKeys(clientKeys)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.TrimSpace(r.Host) == "" {
 			http.Error(w, "missing host header", http.StatusBadRequest)
@@ -1056,15 +1057,19 @@ func startDaemonWithOptions(ctx context.Context, listen, statePath, polPath stri
 				return
 			}
 			// Prevent silently hijacking/overwriting an already-enrolled peer ID
-			// (or this node's own ID) with a different endpoint.
+			// (or this node's own ID), and require a non-empty peer endpoint.
 			reqPeerID := strings.TrimSpace(req.Member.ID)
 			reqPeerEP := strings.TrimSpace(req.Member.Endpoint)
 			if reqPeerID == "" || reqPeerID == nodeID {
 				http.Error(w, "peer rejected: invalid or conflicting node id", http.StatusConflict)
 				return
 			}
+			if reqPeerEP == "" {
+				http.Error(w, "peer rejected: endpoint is required", http.StatusBadRequest)
+				return
+			}
 			for _, existing := range cl.Status().Peers {
-				if existing.ID == reqPeerID && existing.Endpoint != "" && reqPeerEP != "" && !strings.EqualFold(strings.TrimRight(existing.Endpoint, "/"), strings.TrimRight(reqPeerEP, "/")) {
+				if existing.ID == reqPeerID && !strings.EqualFold(strings.TrimRight(existing.Endpoint, "/"), strings.TrimRight(reqPeerEP, "/")) {
 					http.Error(w, "peer rejected: node id already enrolled with a different endpoint", http.StatusConflict)
 					return
 				}

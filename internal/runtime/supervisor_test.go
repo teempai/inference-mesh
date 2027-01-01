@@ -10,17 +10,35 @@ import (
 
 type fakeHandle struct {
 	pid     int
+	ctx     context.Context
 	mu      sync.Mutex
 	stopped bool
+	done    chan struct{}
 }
 
 func (f *fakeHandle) PID() int { return f.pid }
 func (f *fakeHandle) Wait() error {
+	if f.done == nil {
+		return nil
+	}
+	if f.ctx != nil {
+		select {
+		case <-f.done:
+		case <-f.ctx.Done():
+		}
+		return nil
+	}
+	<-f.done
 	return nil
 }
 func (f *fakeHandle) Stop(context.Context) error {
 	f.mu.Lock()
-	f.stopped = true
+	if !f.stopped {
+		f.stopped = true
+		if f.done != nil {
+			close(f.done)
+		}
+	}
 	f.mu.Unlock()
 	return nil
 }
@@ -32,11 +50,11 @@ type fakeRunner struct {
 	handles []*fakeHandle
 }
 
-func (r *fakeRunner) Start(_ context.Context, binary string, args []string, _ []string) (ProcessHandle, error) {
+func (r *fakeRunner) Start(ctx context.Context, binary string, args []string, _ []string) (ProcessHandle, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.nextPID++
-	h := &fakeHandle{pid: 1000 + r.nextPID}
+	h := &fakeHandle{pid: 1000 + r.nextPID, ctx: ctx, done: make(chan struct{})}
 	r.started = append(r.started, binary+" "+strings.Join(args, " "))
 	r.handles = append(r.handles, h)
 	return h, nil

@@ -44,6 +44,12 @@ try {
         Write-Host "Prebuilt release not available; building via go install ($Version)..."
         $env:GOBIN = $InstallDir
         & go install "github.com/$Repo/cmd/mesh@$Version"
+        if ($LASTEXITCODE -ne 0) {
+            throw "go install failed with exit code $LASTEXITCODE"
+        }
+        if (-not (Test-Path (Join-Path $InstallDir "mesh.exe"))) {
+            throw "go install completed but mesh.exe was not found in $InstallDir"
+        }
     } else {
         throw "Could not download verified release binary for $Version ($Asset). Re-run with MESH_ALLOW_GO_FALLBACK=1 to build from source with Go."
     }

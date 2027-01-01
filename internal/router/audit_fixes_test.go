@@ -161,4 +161,36 @@ func TestSTTMultipartModelRespectsDisabledOverride(t *testing.T) {
 	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "model_disabled") {
 		t.Fatalf("expected 403 model_disabled for disabled STT multipart model, got %d %s", rec.Code, rec.Body.String())
 	}
+
+	// Regression W3-02: 35 dummy parts before model= must NOT bypass disabled override.
+	var mpBuf2 bytes.Buffer
+	mw2 := multipart.NewWriter(&mpBuf2)
+	fw2, _ := mw2.CreateFormFile("file", "clip.wav")
+	_, _ = io.WriteString(fw2, "RIFF-WAV")
+	for i := 0; i < 35; i++ {
+		_ = mw2.WriteField("dummy", "x")
+	}
+	_ = mw2.WriteField("model", "whisper-large-v3-turbo")
+	_ = mw2.Close()
+	rec2 := httptest.NewRecorder()
+	req2 := httptest.NewRequest(http.MethodPost, "/v1/audio/transcriptions", &mpBuf2)
+	req2.Header.Set("Content-Type", mw2.FormDataContentType())
+	srv.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusForbidden || !strings.Contains(rec2.Body.String(), "model_disabled") {
+		t.Fatalf("expected 403 model_disabled after 35 dummy parts, got %d %s", rec2.Code, rec2.Body.String())
+	}
+}
+
+func TestNullJSONBodyDoesNotPanicWithEnforcedParams(t *testing.T) {
+	srv, err := NewServer(Config{Policy: DefaultPolicy(), Provider: NewStaticProvider(FleetSnapshot{})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/lanes/realtime/v1/chat/completions", strings.NewReader("null"))
+	req.Header.Set("Content-Type", "application/json")
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "invalid_json") {
+		t.Fatalf("expected 400 invalid_json for null JSON body, got %d %s", rec.Code, rec.Body.String())
+	}
 }

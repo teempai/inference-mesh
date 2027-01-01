@@ -132,21 +132,42 @@ func (s *Server) handleSidecar(w http.ResponseWriter, r *http.Request, laneName,
 
 	reqModel := ""
 	if kind == "stt" && len(raw) > 0 && strings.HasPrefix(strings.ToLower(ct), "multipart/form-data") {
-		if _, params, perr := mime.ParseMediaType(ct); perr == nil && params["boundary"] != "" {
-			mr := multipart.NewReader(bytes.NewReader(raw), params["boundary"])
-			for i := 0; i < 32; i++ {
-				part, nerr := mr.NextPart()
-				if nerr != nil {
-					break
-				}
-				if part.FormName() == "model" {
-					mb, _ := io.ReadAll(io.LimitReader(part, 256))
-					reqModel = strings.TrimSpace(string(mb))
-					_ = part.Close()
-					break
-				}
-				_ = part.Close()
+		_, params, perr := mime.ParseMediaType(ct)
+		if perr != nil || params["boundary"] == "" {
+			WriteError(w, http.StatusBadRequest, ErrorPayload{
+				Code: "invalid_multipart", Message: "invalid multipart/form-data header", Component: "router-sidecar",
+			})
+			return
+		}
+		mr := multipart.NewReader(bytes.NewReader(raw), params["boundary"])
+		seenModel := false
+		for {
+			part, nerr := mr.NextPart()
+			if nerr == io.EOF {
+				break
 			}
+			if nerr != nil {
+				WriteError(w, http.StatusBadRequest, ErrorPayload{
+					Code: "invalid_multipart", Message: "malformed multipart/form-data body: " + nerr.Error(), Component: "router-sidecar",
+				})
+				return
+			}
+			if part.FormName() == "model" {
+				mb, _ := io.ReadAll(io.LimitReader(part, 256))
+				_ = part.Close()
+				val := strings.TrimSpace(string(mb))
+				if seenModel && val != reqModel {
+					WriteError(w, http.StatusBadRequest, ErrorPayload{
+						Code: "invalid_multipart", Message: "conflicting duplicate model fields in multipart upload", Component: "router-sidecar",
+					})
+					return
+				}
+				reqModel = val
+				seenModel = true
+				continue
+			}
+			_, _ = io.Copy(io.Discard, part)
+			_ = part.Close()
 		}
 	} else if kind != "stt" && len(raw) > 0 {
 		var body map[string]any

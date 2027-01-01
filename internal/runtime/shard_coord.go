@@ -96,6 +96,17 @@ func HandleShardWorker(ctx context.Context, nodeID string, sup *Supervisor, pol 
 			resp.Error = "status requires a valid shard worker runtime and model_id"
 			return resp
 		}
+		if pol != nil {
+			auto := pol.EffectiveAutomation()
+			if !auto.AutoLaunchEngines {
+				resp.Error = ErrAutoLaunchDisabled.Error()
+				return resp
+			}
+			if !auto.AutoReconfigureShards {
+				resp.Error = "auto_reconfigure_shards is disabled on this peer"
+				return resp
+			}
+		}
 		key := shardWorkerKey(req.ModelID, rt)
 		st := sup.Status()
 		for _, p := range st.Processes {

@@ -75,6 +75,14 @@ func (s *Supervisor) watchProcess(modelID string, gen uint64, handle ProcessHand
 	}
 	err := handle.Wait()
 	if err == nil && !s.cfg.RestartOnCleanExit {
+		s.mu.Lock()
+		if mp, ok := s.procs[modelID]; ok && mp.gen == gen {
+			delete(s.procs, modelID)
+			delete(s.health, modelID)
+			delete(s.healthFailures, modelID)
+			s.notifyActiveChangedLocked()
+		}
+		s.mu.Unlock()
 		return
 	}
 	s.mu.Lock()
@@ -86,6 +94,8 @@ func (s *Supervisor) watchProcess(modelID string, gen uint64, handle ProcessHand
 	spec := mp.Spec
 	restarts := mp.Restarts
 	delete(s.procs, modelID)
+	delete(s.health, modelID)
+	delete(s.healthFailures, modelID)
 	delay, epoch, shouldRestart, ev := s.scheduleCrashRestartLocked(modelID, spec, restarts, err)
 	s.mu.Unlock()
 	if ev != nil {
@@ -194,12 +204,30 @@ func (s *Supervisor) restartAfterBackoff(modelID string, epoch uint64, spec Laun
 		s.mu.Unlock()
 		return
 	}
+	if len(s.procs)+len(s.starting) >= s.cfg.MaxProcesses && !s.hasIdleEvictableLocked(modelID) {
+		s.mu.Unlock()
+		s.recordRestartFailure(modelID, spec, restarts, fmt.Errorf("%w: limit=%d", ErrMaxProcessesReached, s.cfg.MaxProcesses))
+		return
+	}
 	_, evictedProcs, memErr := s.prepareMemoryLocked(spec)
 	if memErr != nil {
 		s.mu.Unlock()
 		s.recordRestartFailure(modelID, spec, restarts, memErr)
 		return
 	}
+	if len(s.procs)+len(s.starting) >= s.cfg.MaxProcesses {
+		if slotVictim := s.evictOneIdleLocked(modelID); slotVictim != nil {
+			evictedProcs = append(evictedProcs, slotVictim)
+		} else {
+			s.mu.Unlock()
+			for _, ep := range evictedProcs {
+				stopManagedProcess(context.Background(), ep)
+			}
+			s.recordRestartFailure(modelID, spec, restarts, fmt.Errorf("%w: limit=%d", ErrMaxProcessesReached, s.cfg.MaxProcesses))
+			return
+		}
+	}
+	s.starting[modelID] = true
 	s.epochs[modelID]++
 	newEpoch := s.epochs[modelID]
 	if st := s.crashStates[modelID]; st != nil {
@@ -212,6 +240,9 @@ func (s *Supervisor) restartAfterBackoff(modelID string, epoch uint64, spec Laun
 
 	binary, args, extraEnv, err := BuildLaunchCommand(spec)
 	if err != nil {
+		s.mu.Lock()
+		delete(s.starting, modelID)
+		s.mu.Unlock()
 		s.recordRestartFailure(modelID, spec, restarts, err)
 		return
 	}
@@ -219,6 +250,9 @@ func (s *Supervisor) restartAfterBackoff(modelID string, epoch uint64, spec Laun
 	handle, err := s.cfg.Runner.Start(pctx, binary, args, ScrubbedEnv(extraEnv))
 	if err != nil {
 		cancel()
+		s.mu.Lock()
+		delete(s.starting, modelID)
+		s.mu.Unlock()
 		s.recordRestartFailure(modelID, spec, restarts, err)
 		return
 	}
@@ -244,6 +278,7 @@ func (s *Supervisor) restartAfterBackoff(modelID string, epoch uint64, spec Laun
 		gen:               newEpoch,
 	}
 	s.mu.Lock()
+	delete(s.starting, modelID)
 	if s.epochs[modelID] != newEpoch {
 		s.mu.Unlock()
 		_ = handle.Stop(context.Background())
@@ -252,6 +287,7 @@ func (s *Supervisor) restartAfterBackoff(modelID string, epoch uint64, spec Laun
 	}
 	s.procs[modelID] = mp
 	delete(s.health, modelID)
+	delete(s.healthFailures, modelID)
 	s.totalRestarts++
 	s.mu.Unlock()
 	s.wg.Add(1)
@@ -451,11 +487,22 @@ func (s *Supervisor) prepareMemoryLocked(spec LaunchSpec) ([]string, []*ManagedP
 	for _, mp := range selected {
 		delete(s.procs, mp.ModelID)
 		delete(s.health, mp.ModelID)
+		delete(s.healthFailures, mp.ModelID)
 		s.epochs[mp.ModelID]++
 		ids = append(ids, mp.ModelID)
 	}
 	s.evictions += len(selected)
 	return ids, selected, nil
+}
+
+func (s *Supervisor) hasIdleEvictableLocked(excludeModelID string) bool {
+	for id, mp := range s.procs {
+		if id == excludeModelID || mp.ActiveRequests > 0 || mp.Pinned || isP0Priority(mp.Priority) || mp.State == "crash_loop" {
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 // evictOneIdleLocked evicts the single oldest idle non-pinned process to free
@@ -475,6 +522,7 @@ func (s *Supervisor) evictOneIdleLocked(excludeModelID string) *ManagedProcess {
 	}
 	delete(s.procs, best.ModelID)
 	delete(s.health, best.ModelID)
+	delete(s.healthFailures, best.ModelID)
 	s.epochs[best.ModelID]++
 	s.evictions++
 	return best

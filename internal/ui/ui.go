@@ -4,6 +4,7 @@
 package ui
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -103,9 +104,50 @@ func (f ProviderFunc) DashboardData() Data { return f() }
 
 // Dashboard is an http.Handler serving the embedded UI and its local JSON feed.
 type Dashboard struct {
-	mu       sync.RWMutex
-	provider Provider
-	title    string
+	mu         sync.RWMutex
+	provider   Provider
+	title      string
+	clientKeys []string
+}
+
+// SetClientKeys configures client credentials required before /ui/data.json
+// returns full fleet topology and model metadata. When empty (default on
+// loopback), /ui/data.json returns full data directly.
+func (d *Dashboard) SetClientKeys(keys []string) {
+	clean := make([]string, 0, len(keys))
+	for _, k := range keys {
+		if t := strings.TrimSpace(k); t != "" {
+			clean = append(clean, t)
+		}
+	}
+	d.mu.Lock()
+	d.clientKeys = clean
+	d.mu.Unlock()
+}
+
+func (d *Dashboard) hasClientAuth(r *http.Request) (required bool, authorized bool) {
+	d.mu.RLock()
+	keys := d.clientKeys
+	d.mu.RUnlock()
+	if len(keys) == 0 {
+		return false, true
+	}
+	token := strings.TrimSpace(r.Header.Get("X-API-Key"))
+	if token == "" {
+		auth := strings.TrimSpace(r.Header.Get("Authorization"))
+		if len(auth) > 7 && strings.EqualFold(auth[:7], "Bearer ") {
+			token = strings.TrimSpace(auth[7:])
+		}
+	}
+	if token == "" {
+		return true, false
+	}
+	for _, k := range keys {
+		if subtle.ConstantTimeCompare([]byte(token), []byte(k)) == 1 {
+			return true, true
+		}
+	}
+	return true, false
 }
 
 // NewDashboard creates a dashboard handler.
@@ -164,8 +206,22 @@ func (d *Dashboard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Mesh-Local-Only", "true")
+		full := d.data()
+		if reqAuth, ok := d.hasClientAuth(r); reqAuth && !ok {
+			// Return only minimal bootstrap flags so unauthenticated LAN
+			// callers cannot scrape node IDs, topology, or model inventory.
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(Data{
+				SchemaVersion:      1,
+				Version:            full.Version,
+				LocalOnly:          true,
+				ClientAuthRequired: true,
+				GeneratedAt:        full.GeneratedAt,
+			})
+			return
+		}
 		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(d.data())
+		_ = json.NewEncoder(w).Encode(full)
 	default:
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusNotFound)
@@ -325,7 +381,7 @@ function renderLeader(d) {
 }
 async function refresh() {
   try {
-    const res = await fetch('/ui/data.json', {cache: 'no-store'});
+    const res = await fetch('/ui/data.json', {cache: 'no-store', headers: authHeaders()});
     const d = await res.json();
     $('ver').textContent = d.version || '';
     renderLeader(d);
@@ -622,6 +678,7 @@ $('client-key').addEventListener('change', (e) => {
     else sessionStorage.removeItem(SESSION_KEY_STORAGE);
   } catch (err) {}
   loadModels();
+  refresh();
 });
 
 loadStore();

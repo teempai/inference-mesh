@@ -396,6 +396,18 @@ func (s *Supervisor) recordHealthResult(res EngineHealth) {
 	key := res.ModelID
 	if key == "" {
 		key = res.Endpoint
+	} else if res.Endpoint != "" {
+		// Isolate discovered external endpoints that happen to share a ModelID
+		// with a managed process so they cannot overwrite or clear the managed
+		// process's health or drain state.
+		if mp, ok := s.procs[key]; ok && mp.Address != "" {
+			if !strings.EqualFold(strings.TrimRight(mp.Address, "/"), strings.TrimRight(res.Endpoint, "/")) {
+				key = strings.TrimRight(res.Endpoint, "/") + "|" + res.ModelID
+			}
+		}
+	}
+	if s.healthFailures == nil {
+		s.healthFailures = map[string]int{}
 	}
 	prev, hadPrev := s.health[key]
 	if prev.ManualDrain {
@@ -407,6 +419,7 @@ func (s *Supervisor) recordHealthResult(res EngineHealth) {
 			return
 		}
 		delete(s.health, key)
+		delete(s.healthFailures, key)
 		if mp, ok := s.procs[key]; ok {
 			if mp.Draining || mp.State == "draining" || mp.State == "unhealthy" {
 				// The engine recovered from a probe-induced drain; only clear
@@ -419,10 +432,15 @@ func (s *Supervisor) recordHealthResult(res EngineHealth) {
 		}
 		return
 	}
-	res.Failures = prev.Failures + 1
+	failures := s.healthFailures[key] + 1
+	if prev.Failures+1 > failures {
+		failures = prev.Failures + 1
+	}
+	s.healthFailures[key] = failures
+	res.Failures = failures
 	res.CheckedAt = time.Now().UTC()
-	// Fail closed on first failed probe by default so traffic is diverted
-	// proactively, before a request reaches the failing engine.
+	// Fail closed once consecutive probe failures reach HealthFailThreshold
+	// (default 1) so traffic is diverted proactively before hitting a dead engine.
 	if res.Failures >= s.cfg.HealthFailThreshold {
 		s.health[key] = res
 		if mp, ok := s.procs[key]; ok {
