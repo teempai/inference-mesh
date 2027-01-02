@@ -1,6 +1,10 @@
+<div align="center">
+
 ![inference-mesh — Turn the computers you already own into a dynamic local AI cluster](docs/assets/banner.png)
 
 # inference-mesh
+
+**Inference Mesh turns your existing computers into a dynamic, self-healing local AI inference cluster, automatically matching models to your hardware behind one OpenAI-compatible API.**
 
 [![CI](https://github.com/teempai/inference-mesh/actions/workflows/ci.yml/badge.svg)](https://github.com/teempai/inference-mesh/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/teempai/inference-mesh)](https://github.com/teempai/inference-mesh/releases)
@@ -8,7 +12,9 @@
 [![Dependencies](https://img.shields.io/badge/external%20dependencies-0-2ea44f)](go.mod)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**Turn the computers you already own into a dynamic local AI cluster.**
+</div>
+
+## Overview
 
 Most people and small teams already have capable hardware sitting around—a desktop with a GPU, an Apple Silicon Mac, a home server, a laptop. `inference-mesh` links those machines into one shared, self-healing inference cluster behind a single OpenAI-compatible API and built-in chat interface.
 
