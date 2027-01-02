@@ -4,7 +4,7 @@
 
 # inference-mesh
 
-**Inference Mesh turns your existing computers into a dynamic, self-healing local AI inference cluster, automatically matching models to your hardware behind one OpenAI-compatible API.**
+**Inference Mesh turns your existing computers into a dynamic, self-healing local AI inference cluster.**
 
 [![CI](https://github.com/teempai/inference-mesh/actions/workflows/ci.yml/badge.svg)](https://github.com/teempai/inference-mesh/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/teempai/inference-mesh)](https://github.com/teempai/inference-mesh/releases)
