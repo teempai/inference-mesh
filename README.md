@@ -36,8 +36,6 @@ flowchart LR
   GW <--> S
 ```
 
-![inference-mesh built-in cluster dashboard](docs/assets/dashboard.png)
-
 ## What It Does
 
 - **Pools your existing hardware:** Unites Macs, Linux machines, and Windows PCs—running engines like `llama.cpp`, `Ollama`, `oMLX`, `vllm-mlx`, `vLLM`, `SGLang`, or `exo`—into one shared AI cluster instead of isolated islands.
