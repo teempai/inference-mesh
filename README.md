@@ -1,3 +1,5 @@
+![inference-mesh — Turn the computers you already own into a dynamic local AI cluster](docs/assets/banner.png)
+
 # inference-mesh
 
 [![CI](https://github.com/teempai/inference-mesh/actions/workflows/ci.yml/badge.svg)](https://github.com/teempai/inference-mesh/actions/workflows/ci.yml)
