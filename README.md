@@ -16,7 +16,7 @@
 
 ## Overview
 
-Most people and small teams already have capable hardware sitting around—a desktop with a GPU, an Apple Silicon Mac, a home server, a laptop. `inference-mesh` links those machines into one shared, self-healing inference cluster behind a single OpenAI-compatible API and built-in chat interface.
+Most people and small teams already have capable hardware sitting around—a desktop with a GPU, an Apple Silicon Mac, a home server, a laptop. `inference-mesh` links those machines into one shared, self-healing inference cluster behind a single OpenAI-compatible API.
 
 Devices can join, sleep, reboot, or leave at any time. The cluster continuously adapts to whatever hardware is online and routes every request to the best machine for the job.
 
