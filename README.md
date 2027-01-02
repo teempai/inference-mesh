@@ -57,13 +57,14 @@ flowchart LR
 
 `inference-mesh` doesn't replace your inference engines—it **unites them** across mixed operating systems and hardware behind one self-healing control plane.
 
-| Capability | `inference-mesh` | Ollama | exo | LiteLLM |
+| Tool | Best For | Multi-Machine & Engines | Dynamic Devices & Failover | Footprint |
 |---|---|---|---|---|
-| **Primary role** | Self-healing multi-machine cluster & router | Single-machine model runner | Multi-device tensor/pipeline sharding | Cloud & API proxy gateway |
-| **Mix Mac + Windows + Linux automatically** | Yes (1-command `mesh pair` / `join`) | Manual per host | Homogeneous focus | Manual YAML config |
-| **Unites multiple engines (`oMLX`, `exo`, `llama.cpp`, `Ollama`, `vLLM`)** | Yes (auto-discovered & supervised) | Own runtime only | Own runtime only | Proxy only (no local discovery) |
-| **Automatic failover if a machine reboots/sleeps** | Yes (leader election + `mesh.local` + pre-token retry) | No | Partial | Static health checks |
-| **Security & dependencies** | Single Go binary, **0 external deps**, mTLS by default | Local daemon | Python cluster | Python + DB/Redis stack |
+| **`inference-mesh`** | Uniting mixed everyday hardware behind one self-healing API | Auto-discovers & orchestrates `oMLX`, `exo`, `llama.cpp`, `Ollama`, `vLLM`, `SGLang` across Mac/Win/Linux | Peer-to-peer leader failover (`mesh.local`), battery/owner-busy aware, pre-token retry | Single Go binary, **0 external deps**, mTLS by default |
+| **`GPUStack`** | Dedicated on-prem GPU server clusters (LLMaaS) | Multi-node GPU orchestration (`vLLM`, `SGLang`, `llama-box`) | Centralized server + worker architecture (best for always-on racks) | Python / Docker server + DB & monitoring stack |
+| **`exo`** | Splitting oversized models across consumer devices | P2P tensor/pipeline sharding (especially Apple Silicon TB5 RDMA) | Dynamic peer discovery for its own sharded runtime | Python cluster runtime |
+| **`llama-swap`** | Hot-swapping multiple models on one GPU | Single-machine YAML proxy for `llama.cpp` / local servers | Single host (VRAM TTL swapping, no multi-node failover) | Single Go binary |
+| **`LiteLLM`** | Unified proxy across cloud APIs & static local endpoints | API gateway / budget / rate-limit layer (no local discovery) | Static configured fallbacks & health checks | Python + optional DB / Redis |
+| **`Ollama`** | Simple single-machine local model runner | Single-host daemon (own GGUF runtime) | Single host | Local daemon |
 
 ## How It Works
 
