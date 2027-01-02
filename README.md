@@ -1,10 +1,42 @@
 # inference-mesh
 
+[![CI](https://github.com/teempai/inference-mesh/actions/workflows/ci.yml/badge.svg)](https://github.com/teempai/inference-mesh/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/teempai/inference-mesh)](https://github.com/teempai/inference-mesh/releases)
+[![Go](https://img.shields.io/badge/Go-1.26+-00ADD8?logo=go&logoColor=white)](https://go.dev/)
+[![Dependencies](https://img.shields.io/badge/external%20dependencies-0-2ea44f)](go.mod)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 **Turn the computers you already own into a dynamic local AI cluster.**
 
 Most people and small teams already have capable hardware sitting around—a desktop with a GPU, an Apple Silicon Mac, a home server, a laptop. `inference-mesh` links those machines into one shared, self-healing inference cluster behind a single OpenAI-compatible API and built-in chat interface.
 
 Devices can join, sleep, reboot, or leave at any time. The cluster continuously adapts to whatever hardware is online and routes every request to the best machine for the job.
+
+```mermaid
+flowchart LR
+  subgraph Clients["Your Apps & Agents"]
+    OW["Open WebUI\n(Desktop & Mobile)"]
+    IDE["Coding Agents\n(Cursor, Claude Code, MCP)"]
+    UI["Built-in /ui\nDashboard & Chat"]
+  end
+
+  GW["Self-Healing Gateway\nmesh.local:4000/v1\n(mTLS · Auto Failover · Prefix-Sticky Routing)"]
+
+  subgraph Fleet["Your Mixed Hardware (LAN / Tailscale)"]
+    M["Apple Silicon Mac\noMLX · vllm-mlx · exo"]
+    W["Windows / Linux GPU\nllama.cpp · Ollama"]
+    S["Linux Server\nvLLM · SGLang · Sidecars"]
+  end
+
+  OW --> GW
+  IDE --> GW
+  UI --> GW
+  GW <--> M
+  GW <--> W
+  GW <--> S
+```
+
+![inference-mesh built-in cluster dashboard](docs/assets/dashboard.png)
 
 ## What It Does
 
@@ -14,6 +46,18 @@ Devices can join, sleep, reboot, or leave at any time. The cluster continuously 
 - **Keeps live chat fast and responsive:** Prioritizes interactive conversations ahead of background workloads, routes follow-up turns back to machines with warm prompt caches, and respects each machine's owner when they need their device back.
 - **Easy for both humans and AI assistants to run:** Designed on the assumption that you may ask an AI assistant to set up, expand, and maintain your cluster—complete with self-describing endpoints (`/llms.txt`, `/openapi.json`), structured `--json` CLI output, clear fix hints, and a built-in MCP server.
 - **Private by design on your own network:** Runs entirely on your hardware and local/private network so your prompts and models stay under your roof.
+
+## How It Compares
+
+`inference-mesh` doesn't replace your inference engines—it **unites them** across mixed operating systems and hardware behind one self-healing control plane.
+
+| Capability | `inference-mesh` | Ollama | exo | LiteLLM |
+|---|---|---|---|---|
+| **Primary role** | Self-healing multi-machine cluster & router | Single-machine model runner | Multi-device tensor/pipeline sharding | Cloud & API proxy gateway |
+| **Mix Mac + Windows + Linux automatically** | Yes (1-command `mesh pair` / `join`) | Manual per host | Homogeneous focus | Manual YAML config |
+| **Unites multiple engines (`oMLX`, `exo`, `llama.cpp`, `Ollama`, `vLLM`)** | Yes (auto-discovered & supervised) | Own runtime only | Own runtime only | Proxy only (no local discovery) |
+| **Automatic failover if a machine reboots/sleeps** | Yes (leader election + `mesh.local` + pre-token retry) | No | Partial | Static health checks |
+| **Security & dependencies** | Single Go binary, **0 external deps**, mTLS by default | Local daemon | Python cluster | Python + DB/Redis stack |
 
 ## How It Works
 
@@ -141,7 +185,7 @@ All CLI commands support `--json` and `--help`.
 - `mesh join --token <token> [--no-auto]` — Pair this machine to an existing cluster in one command (auto-enrolling a CA-signed mTLS cert via CSR)
 - `mesh sidecars <status|plan|enable|disable> [--tts|--stt|--image|--all] [--pin-image] [--no-pin] [--apply]` — Enable and auto-configure optional local TTS, STT, and ImageGen sidecars
 - `mesh service <install|uninstall|status> [--dry-run]` — Generate or inspect native OS background services (`systemd`, `launchd`, Windows Service)
-- `mesh bootstrap [--install] [--engine llama.cpp|ollama|mlx-lm] [--apply] [--dry-run]` — Inspect local hardware/engines, print OS firewall commands, or install the recommended local inference engine (`--install`)
+- `mesh bootstrap [--install] [--engine llama.cpp|ollama|omlx|mlx-lm] [--apply] [--dry-run]` — Inspect local hardware/engines, print OS firewall commands, or install the recommended local inference engine (`--install`)
 - `mesh probe-links [--save]` — Measure live RTT (ms) and throughput (Gbps) between paired peers (`rdma`, `10gbe`, `1gbe`, `wifi`, `mesh_vpn`)
 - `mesh pull <model> [--runtime RT] [--dry-run]` — Resolve engine-native model artifacts (`Ollama`, GGUF, MLX, HF) and pull within node disk budget guardrails
 - `mesh load <model> [--runtime RT] [--dry-run|--execute]` — Plan or launch single-node or peer-coordinated multi-machine splits (`llama.cpp` RPC, `exo`, `vllm-mlx`)
